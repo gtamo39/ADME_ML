@@ -180,7 +180,7 @@ CHEMPROP_TRANSFER:
 
 ## ==================== PATHS / CV POLICY ====================
 ## The run-dated paths moved to RUN PATHS at the top of this file. What stays here carries no run date.
-MF_features_all_path: 'output/features/'   # DATA.build_MF_features writes/loads <date>_MF_features.parquet here (all compounds in df_all)
+MF_features_all_path: 'output/features/'   # DATA.build_MF_features caches PUBLIC compounds only in <date>_MF_features_<type>_public.parquet here
 # Minimum compounds for a public ORIGIN to enter an RF arm (get_internal_public_sets keeps count > this).
 # RF ONLY — chemprop reads ENDPOINT_PUBLIC_FILES straight from df_all and ignores both this and BEST_PUBLIC.
 # Lowered 1000 -> 100 on 2026-09-22 so mdck_inh's 289 ChEMBL compounds reach the RF augmented arm.
@@ -264,7 +264,7 @@ webapp:
     ppb:        {value: 1,  favorable: '<'}     # % unbound
   # Which model supplies the VALUE per endpoint (winners of the AUGMENTED arm, r2, wiki 2026-09-09).
   # The CONFIDENCE always comes from the RF model adme_<ep>_h237 — a chemprop regression head
-  # returns no per-row std — so RF stays deployed for all 8 endpoints whatever this map says.
+  # returns no per-row std — so RF stays deployed for every endpoint whatever this map says.
   #   'rf'       -> adme_<ep>_h237  (sklearn bundle, internal + BEST_PUBLIC)
   #   'chemprop' -> adme_<ep>_cp    (chemprop dir, public pretrain + frozen finetune)
   # CAUTION: near-shell (dist060_agree) wins logd, mdck and caco2, but it has NO deploy path yet, so

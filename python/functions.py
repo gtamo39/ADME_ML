@@ -416,6 +416,108 @@ def sol_binary_frames(test, test_MF, public, public_MF, cutoff):
     return internal, public, both
 
 
+def nn_tanimoto_dist(query_bits, ref_bits):
+    """Nearest-neighbour Tanimoto distance of every query row to the reference rows.
+
+    0 means the reference set holds an identical fingerprint, 1 means no bit is shared with any of them.
+
+    :param array query_bits: (n_query, n_bits) binary fingerprint matrix
+    :param array ref_bits: (n_ref, n_bits) binary fingerprint matrix
+    :return array: (n_query,) nearest-neighbour distance
+    """
+    a, b = np.asarray(query_bits, np.float32), np.asarray(ref_bits, np.float32)
+    inter = a @ b.T
+    return 1.0 - (inter / (a.sum(1)[:, None] + b.sum(1)[None, :] - inter + 1e-9)).max(1)
+
+
+def fold_nn_dist(bits, fold_ids, ref_ids=None):
+    """Nearest-neighbour Tanimoto distance of every held-out row to the rows that trained its fold.
+
+    With `ref_ids`, measure against that fixed reference set instead of each fold's own training block.
+    Mirrors how an arm was actually trained, so the distance never looks at a row the model did not see.
+
+    :param df bits: binary fingerprint columns, indexed by compound
+    :param list fold_ids: [[train_ids, test_ids], ...] as DATA builds them
+    :param list ref_ids: fixed reference compounds (default: the fold's own training rows)
+    :return series: nearest-neighbour distance, indexed by compound
+    """
+    out = {}
+    for tr, te in fold_ids:
+        ref = bits.loc[ref_ids if ref_ids is not None else tr].to_numpy(np.uint8)
+        out.update(zip(te, nn_tanimoto_dist(bits.loc[te].to_numpy(np.uint8), ref)))
+
+    return pd.Series(out, name='dist')
+
+
+def _dist_conf(target, cal, cols):
+    """exp(-sigma/rmse) where sigma is the least-squares |residual| fit of `cols`, learned on `cal`."""
+    c = np.linalg.lstsq(np.c_[np.ones(len(cal)), cal[cols]], cal['residuals'], rcond=None)[0]
+    rmse = float(np.sqrt((cal['residuals'] ** 2).mean()))
+
+    return np.exp(-np.clip(np.c_[np.ones(len(target)), target[cols]] @ c, 0, None) / rmse)
+
+
+def conf_with_distance(pred_df, bits, pub_ids, fold_ids=None, train_ids=None, cal_df=None,
+                       terms=('d_pub', 'd_train'), col='conf_dist'):
+    """Confidence that adds chemical distance to the RF tree spread.
+
+    Fits |residual| ~ a + b*uq_std + one coefficient per distance term, then squashes the fitted error
+    with exp(-clip(sigma, 0) / rmse) — the same form as ML_Reg.apply_confidences, so the result is
+    directly comparable to conf_recal. `d_pub` is the nearest-neighbour Tanimoto distance to the public
+    block; `d_train` is the distance to the rows that trained the arm.
+
+    A CV arm (fold_ids given) calibrates leave-one-fold-out, mirroring ML_Reg.apply_confidences_lofo, so
+    no row helps calibrate itself. A single-block arm (train_ids given) calibrates on cal_df with its own
+    test compounds removed, mirroring the single-block branch of OUTPUT.assess_predictions.
+
+    :param df pred_df: predictions with compound, uq_std, residuals (+ a fold column for a CV arm)
+    :param df bits: binary fingerprint columns, indexed by compound
+    :param list pub_ids: the public compounds, the reference for d_pub
+    :param list fold_ids: [[train_ids, test_ids], ...] of a CV arm
+    :param list train_ids: the rows that trained a single-block arm
+    :param df cal_df: the CV arm that calibrates a single-block arm (same distance columns added)
+    :param tuple terms: which distance columns to add to uq_std; only these are computed, so an endpoint
+        with no public rows passes ('d_train',) and never touches pub_ids
+    :param str col: name of the confidence column to write
+    :return df: a copy of pred_df with the requested distance columns and `col` added
+    """
+    d = pred_df.copy()
+    refs = {'d_pub': pub_ids, 'd_train': train_ids}
+    for t in terms:
+        if fold_ids is not None:
+            d[t] = fold_nn_dist(bits, fold_ids, pub_ids if t == 'd_pub' else None).reindex(d['compound']).values
+        else:
+            d[t] = nn_tanimoto_dist(bits.loc[d['compound']].to_numpy(np.uint8),
+                                    bits.loc[refs[t]].to_numpy(np.uint8))
+
+    # a CV arm scores each fold from the others; a single-block arm scores from cal_df
+    cols = ['uq_std', *terms]
+    if 'fold' in d.columns and d['fold'].nunique() > 1:
+        parts = [d[d['fold'] == f].assign(**{col: _dist_conf(d[d['fold'] == f], d[d['fold'] != f], cols)})
+                 for f in pd.unique(d['fold'].dropna())]
+        return pd.concat(parts).loc[d.index]
+
+    return d.assign(**{col: _dist_conf(d, cal_df[~cal_df['compound'].isin(set(d['compound']))], cols)})
+
+
+def parity_group_label(pred_df, tag):
+    """Legend label for one parity group: n, RMSE, R2, R2det and the label spread.
+
+    sd(y) belongs next to R2det, not as decoration: R2det = 1 - MSE/var(y), so a group with a narrow
+    label range scores a low R2det at the same RMSE. Without sd(y) the two groups cannot be compared.
+
+    :param df pred_df: rows of one group, with real_y and pred_y
+    :param str tag: group name shown first
+    :return str: a two-line legend label
+    """
+    y, p = pred_df['real_y'].to_numpy(float), pred_df['pred_y'].to_numpy(float)
+    r2 = np.corrcoef(y, p)[0, 1] ** 2 if len(y) > 2 and y.std() > 0 and p.std() > 0 else np.nan
+    r2det = 1 - ((y - p) ** 2).sum() / ((y - y.mean()) ** 2).sum() if len(y) > 1 and y.std() > 0 else np.nan
+
+    return (f'{tag}  n={len(y)}   RMSE {np.sqrt(((y - p) ** 2).mean()):.3f}\n'
+            f'R² {r2:.2f}   R²det {r2det:.2f}   sd(y) {y.std(ddof=1):.2f}')
+
+
 def plot_confidence_panel(ax, conf, resid, split, colors, title='', xlabel='RF confidence', ylabel='|residual|'):
     """
     -One confidence panel: |residual| against the confidence, the binned mean |residual| (5 bins over

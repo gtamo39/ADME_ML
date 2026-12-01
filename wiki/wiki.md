@@ -2210,24 +2210,31 @@ It is the expected error expressed relative to the endpoint's own typical CV err
 | 0.61 | 0.49 x rmse_cv |
 | 0.80 | 0.22 x rmse_cv |
 
-In modelling-space units, from the DEPLOYED calibrations:
+In modelling-space units, from the DEPLOYED calibrations (updated 2026-10-20 to the pinned
+`MLTRAIL_IDS.rf` ids 20-27 and 36; the 2026-09-09 values came from an earlier deploy):
 
 | endpoint | rmse_cv | err @ conf 0.37 | err @ conf 0.50 | err @ conf 0.80 |
 |---|---|---|---|---|
-| solubility | 0.615 | 0.615 | 0.426 | 0.137 |
-| logd | 0.534 | 0.534 | 0.370 | 0.119 |
-| hlm | 0.440 | 0.440 | 0.305 | 0.098 |
-| mlm | 0.496 | 0.496 | 0.344 | 0.111 |
-| rlm | 0.758 | 0.758 | 0.525 | 0.169 |
-| caco2 | 0.654 | 0.654 | 0.453 | 0.146 |
-| mdck | 0.551 | 0.551 | 0.382 | 0.123 |
-| ppb | 0.321 | 0.321 | 0.223 | 0.072 |
+| solubility | 0.641 | 0.641 | 0.444 | 0.143 |
+| logd | 0.554 | 0.554 | 0.384 | 0.124 |
+| hlm | 0.421 | 0.421 | 0.292 | 0.094 |
+| mlm | 0.482 | 0.482 | 0.334 | 0.108 |
+| rlm | 0.755 | 0.755 | 0.523 | 0.168 |
+| caco2 | 0.650 | 0.650 | 0.451 | 0.145 |
+| mdck | 0.597 | 0.597 | 0.414 | 0.133 |
+| mdck_inh | 0.318 | 0.318 | 0.220 | 0.071 |
+| ppb | 0.395 | 0.395 | 0.274 | 0.088 |
 
 **The natural neutral point is exp(-1) = 0.37, not 0.5.** A compound in ordinary chemical space
 scores near 0.37 by construction, which is why so many webapp cells sit just under the 0.5 colour
 split. `webapp.confidence_split: 0.5` therefore means "expected error <= 0.69 x typical" — a
 defensible cut, but arbitrary relative to the mechanism. Use **0.37** for a split that means
 "better than this model's usual performance".
+
+CORRECTION (2026-10-20): "near 0.37 by construction" is too strong. The least-squares line makes the
+MEAN expected error equal to the mean |error|, and the mean |error| is less than `rmse_cv` (about
+0.8 x for normal errors). So a typical CV compound scores about exp(-0.8) = 0.45. The audit below
+measured 13-62% of the CV compounds above 0.5.
 
 ### The one real limitation
 
@@ -2241,6 +2248,42 @@ seeds (a `calib_repeats` knob), which multiplies the calibration rows without ch
 population described. NOT out-of-bag predictions — an OOB prediction averages only the ~37% of trees
 that missed the row, so its variance is ~2.7x a full-forest prediction and `rmse_cv` would come out
 pessimistic.
+
+### Audit of the deployed calibrations (2026-10-20)
+
+Question: does the webapp show `conf_rmse`? **No. It shows `conf_recal` for all 9 endpoints.**
+`webapp/app.py::_confidence` computes `exp(-clip(recal_a + recal_b*std, 0)/rmse_cv)` from the
+calibration in each bundle. All 9 bundles carry a calibration, so the label-std fallback never runs.
+The notebook cells use `conf_recal` too (cell `b4b4d803` compares all 4 variants on purpose).
+
+Provenance: the bundles of `MLTRAIL_IDS.rf`, and the tree spread (`uq_std`) of the `augmented_cv` arm
+in `output/results/20260923_metrics_rf/`. The last 4 columns apply the DEPLOYED calibration to that spread.
+
+| endpoint | id | trees | rmse_cv | recal_a | recal_b | conf = 1.0 below std | n CV | CV at 1.0 | CV > 0.5 | CV > 0.5 with conf_rmse |
+|---|---|---|---|---|---|---|---|---|---|---|
+| solubility | 20 | 200 | 0.641 | **-0.097** | 0.836 | 0.116 | 162 | 9.3% | 61.7% | 45.7% |
+| logd | 21 | 200 | 0.554 | **-0.100** | 0.799 | 0.125 | 359 | 0.0% | 50.4% | 13.1% |
+| mdck | 26 | 200 | 0.597 | 0.222 | 0.587 | — | 148 | 0.0% | 18.9% | 46.6% |
+| mdck_inh | 36 | 200 | 0.318 | 0.067 | 0.567 | — | 152 | 0.0% | 52.0% | 34.9% |
+| hlm | 22 | 200 | 0.421 | 0.059 | 0.840 | — | 364 | 0.0% | 30.2% | 32.7% |
+| mlm | 23 | 200 | 0.482 | **-0.044** | 1.263 | 0.035 | 364 | 3.0% | 33.2% | 42.3% |
+| rlm | 24 | 200 | 0.755 | 1.188 | **-1.342** | — | 39 | 0.0% | 12.8% | 94.9% |
+| caco2 | 25 | 200 | 0.650 | 0.249 | 0.535 | — | 95 | 0.0% | 58.9% | 81.1% |
+| ppb | 27 | 200 | 0.395 | **-0.026** | 0.836 | 0.031 | 113 | 0.0% | 53.1% | 20.4% |
+
+Findings:
+- **Saturation (`recal_a < 0`) is real but small for new compounds.** 4 endpoints have a negative
+  intercept. Only solubility (9.3%) and mlm (3.0%) put CV compounds at exactly 1.0. Compounds in the
+  training set have a smaller tree spread, so the round trip can saturate more (not measured).
+- **rlm stays inverted** (`recal_b = -1.342`). See "rlm's confidence is UNVALIDATED".
+- **A change to `conf_rmse` is not neutral.** It moves the share above the 0.5 split by up to 82
+  points (rlm 13% -> 95%, logd 50% -> 13%). Use it only where the std/error association fails, as
+  the preferred rlm fix says.
+- **All 9 deployed forests have 200 trees.** The 1000-tree run (2026-10-19) only assesses. The webapp
+  gets 1000 trees only after a redeploy.
+- **8 of 9 endpoints show a chemprop VALUE with the RF confidence** (`webapp.value_model`). That
+  confidence uses the RF tree spread and the RF `rmse_cv`, not the chemprop error. Cell `ace52c94`
+  tests whether the RF confidence also ranks the chemprop error.
 
 ## External benchmark — the intern's public-only models on our internal set (2026-09-10)
 
@@ -3182,7 +3225,8 @@ unconstrained `np.polyfit(s, resid, 1)`. Non-negativity is imposed later on the 
 `apply_confidences`, never on the coefficients. A true NNLS fit (`scipy.optimize.nnls`) would keep
 `a >= 0` and remove the saturation. `ML_Reg.py` lives in `../Scripts`, a DIFFERENT repo — do not
 edit it from here; raise it there. This affects the deployed ADME confidences too wherever
-`recal_a` came out negative — worth auditing the stored calibrations.
+`recal_a` came out negative — worth auditing the stored calibrations. **AUDITED 2026-10-20:** 4 of 9 deployed ADME calibrations
+have `recal_a < 0`; see "Audit of the deployed calibrations".
 
 **Gotcha in `ML_Reg.run_K_Fold_Xval_Regression`.** The returned `pred_df[ID]` column holds 1-element
 numpy arrays, not scalars (`ID_name = np.array(features_df[[ID]])` keeps 2 dims). Any downstream
@@ -3814,3 +3858,877 @@ config sections `CHEMPROP_SYSTEMATIC` and `features_type`). The 63 remaining tes
 CAUTION: to restore one deleted tracked file, name it: `git checkout d1cf116 -- <path>`. Do NOT run
 `git checkout .` — it also discards every uncommitted edit in the repo (this house-style pass, the test
 conversion, the README and the wiki).
+
+## ML_Hub_API — the prediction API goes into MLTrail (2026-10-22, `/home/gtamo/MLTrail/docs/handoff.md`)
+
+The hub owner's spec `docs/2026-10-21_ml-hub-api.md` asks for a JSON API (`GET /models`,
+`POST /models/{key}/predict`, 127.0.0.1:8060) over "ML_hub" models. The user confirmed that ML_hub
+means MLTrail, and decided that the API lives in the MLTrail repo. Any web service on bizon can call
+it; the hub is the first client. The empty `api/` folder in this repo is not used.
+
+The handoff for the MLTrail agent lists 5 gaps between MLTrail and the spec:
+- `mltrail.predict.predict()` loads the model on every call.
+- MLTrail's chemprop path sends SMILES only, so it cannot predict the ADME chemprop models
+  (smiles+DS). This webapp has its own chemprop path for that reason.
+- MLTrail returns the transformed value (log10, logit_pct), but the registry `unit` gives the raw unit.
+- MLTrail has no confidence. `conf_recal` lives only in `webapp/app.py::_confidence`.
+- RDKit writes each bad SMILES to stderr, which a systemd journal would keep.
+
+Measured: MLTrail `h237` featurizes 1,000 public molecules in about 20 s. It drops `""` and
+`"   "` rows like any unparsable SMILES.
+
+FOLLOW-UP for this repo: when MLTrail has shared confidence and inverse-transform functions, switch
+`webapp/app.py` to them (`_confidence`, `_INV`), so that the webapp and the API cannot drift.
+
+## ★ NEW ENDPOINT — `chromlogd` (chromatographic LogD) wired for the bioavailability study (2026-12-01)
+
+Goal (user): predict **ChromLogD from structure**, with the internal logd data of
+`Multitask_adme_preds.ipynb` beside it. Set up in `vignettes/Bioavailability_preds.ipynb`.
+
+**Source.** CDD protocol **138435 `CHROMLOGD`**, alias `chromlogd`, built by the operator 2026-11-13
+(`~/CDD_Vault_API/config/config.yaml`). Readouts: `Date`, `Chromatographic LogDpH 7.4`, `R2`, `S`.
+`get_data` names a column `<alias>_<readout>`, so the endpoint column is
+`chromlogd_Chromatographic LogDpH 7.4`. The value arrives as float64, so no string parsing is needed.
+
+**A SECOND CONFIG, not a 10th endpoint — `config/config_chromlogd.yaml`.** `webapp/app.py` loops over
+`ADME_ENDPOINTS` and `webapp.strict_startup: true` stops the app when an endpoint has no deployed
+model. A 10th endpoint in `config/config.yaml` would therefore break the live webapp, and
+`--check_mltrail_ids` would exit 1. The copy holds 2 endpoints (chromlogd, logd), its own RUN PATHS
+(`data/20261201_all_adme.csv`, `output/results/20261201_chromlogd_{rf,cp}`,
+`output/predictions_runs_chemprop_transfer_chromlogd`), `MLTRAIL_IDS` pinned to logd 21/31 with
+chromlogd `null`, and one chemprop grouping `lipophilicity: [chromlogd, logd]`. Merge the two endpoint
+blocks back into the main config after a `--deploy_RF_all_endpoints`.
+
+**New CDD snapshot `data/20261201_all_adme.csv` — 719 internal compounds x 406 columns.** The
+2026-10-19 pull held 326. The pull takes every aliased protocol, so this file also serves a future
+9-endpoint run of the main config.
+
+**Counts and the key measurement (2026-12-01, aggregate only):**
+
+| fact | value |
+|---|---|
+| chromlogd measured | 397 internal compounds (0 public) |
+| logd measured | 395 internal + 4,200 public EXP (TDC:Lipophilicity_AstraZeneca) |
+| measured for BOTH | **101** |
+| Pearson r / Spearman rho (the 101) | **0.655 / 0.609** |
+| chromlogd std / IQR | 0.90 / 1.08 |
+| logd std / IQR | 1.32 / 1.63 |
+| chromlogd rows with fit `R2` < 0.98 | 17 of 397 |
+
+**What that says.** The two assays share about **43% of variance** (r² = 0.43), so logd is a useful
+AUXILIARY task but not a substitute: a logd model cannot serve ChromLogD. The chromlogd spread is
+narrow (std 0.90 vs logd 1.32), so the same RMSE buys a lower R². Only 101 compounds carry both
+labels, so a multitask arm gains little from co-measured rows; it gains from the shared encoder.
+
+**chromlogd is internal-only.** No public chromatographic logD set exists in `ADME_CACHE`, and a
+public shake-flask logd row is a different measurement. So `ENDPOINT_PUBLIC_FILES` has no chromlogd
+entry, as mdck_inh had before its ChEMBL harvest.
+CAUTION for the chemprop arm: a task with no public label makes stage 1 fit a NaN target scaler
+(wiki 2026-09-22), so `build_ML_data_CP` raises. `CHEMPROP_TRANSFER.public_proxy` is `{}` with the
+candidate line written in a comment: `chromlogd: {file: public_logd.parquet, column: value}`. That
+proxy is a modelling assumption (chromatographic retention vs octanol/buffer partition) — decide it
+before the chemprop run. The RF single-task arm needs no proxy.
+
+**Verified 2026-12-01** by running the notebook cell's calls on the real config: pull 719 x 406,
+`chromlogd augmented: 397 rows (internal=397, EXP=0)`, `logd augmented: 4595`,
+`df_all 4891 x 6`, `MF features (H237) 369,792 x 4469 (public 369,101 cached | internal 691
+recomputed)`, `ML_data['chromlogd'] 397 x 4474` — every chromlogd compound keeps its features.
+
+**OPEN.** `webapp.cutoffs.chromlogd` is a PLACEHOLDER copied from logd (`value: 3, favorable: '<'`).
+No triage cutoff for chromatographic logD is agreed, so the classification columns of
+`fn.endpoint_metrics_table` mean nothing until the project sets one.
+
+## chromlogd RF run — set-up and the three decisions (2026-12-01)
+
+The user asked for the previous-work strategy on chromlogd: 5-fold CV, temporal split, public->internal
+transfer, the augmented arm and the confidence. RF only in this pass; chemprop can follow.
+
+**The problem.** chromlogd has NO public data, and none exists: the cache holds one public lipophilicity
+set, `public_logd.parquet` = 4,200 `TDC:Lipophilicity_AstraZeneca` shake-flask logD7.4 rows (std 1.20).
+
+**Three decisions (user, 2026-12-01):**
+
+| question | decision | why |
+|---|---|---|
+| public source for chromlogd | the 4,200 TDC logd rows, RAW | it is the only public lipophilicity data; raw keeps the transfer arm public-only |
+| rescale public logd onto the chromlogd axis | NO | the map comes from 101 internal compounds, so it would leak the internal scale into a public-only arm |
+| model families | RF only | RF carries the 6 arms and it is the only source of a per-row confidence |
+| `R2` < 0.98 fit-quality filter (17 of 397) | keep all 397 | no other endpoint uses a quality gate; the filter can be measured later from the stored predictions |
+
+**The scale mismatch is the experiment.** The public rows measure another assay. R²det punishes a wrong
+offset AND a wrong slope; Pearson R² is affine-invariant and hides both. The GAP between those two
+columns of the transfer arm therefore measures the cost of borrowing the shake-flask assay. Expect the
+gap to be large: the fit on the 101 shared compounds is chromlogd = 0.79 + **0.54** x logd, so the public
+labels live on a scale about twice as wide as the target.
+
+**Config wired:** `ENDPOINT_PUBLIC_FILES.chromlogd: [public_logd.parquet]` and
+`BEST_PUBLIC.chromlogd: ['TDC:Lipophilicity_AstraZeneca']` in `config/config_chromlogd.yaml`.
+`ML_data['chromlogd']` = 4,596 rows (397 internal + 4,200 public, one lost to the SMILES dedup).
+
+**Run:** screen session `chromlogd`, env `ML`, log `output/logs/20261201_chromlogd_rf.log`:
+`python python/ADME_build_ML.py --config config/config_chromlogd.yaml --assess_RF_all_endpoints
+--endpoints chromlogd` -> `output/results/20261201_chromlogd_rf/chromlogd.pkl`.
+
+**Notebook report** (`vignettes/Bioavailability_preds.ipynb`): sections 1-3 mirror
+`Multitask_adme_preds.ipynb` — the arms cell, the coverage count, the 6-arm metrics table, the 4
+confidence variants, conf_recal against the residual, parity in modelling space and in raw units, and
+the RF bar figure. Every cell reads the pickle, so none of them refits.
+
+## ★ RESULT — chromlogd RF, the 6 arms (2026-12-01, `output/results/20261201_chromlogd_rf/chromlogd.pkl`)
+
+RF champion (1000 trees, H237, seed 42), 397 internal compounds, 4,199 public
+`TDC:Lipophilicity_AstraZeneca` rows after the InChIKey leak drop. CV folds are InChIKey-grouped, 5
+folds. The temporal arms cut the oldest 70% against the newest 30% by SRB registration order (120 test).
+
+| arm | R²det | R² | RMSE | n test | bias |
+|---|---|---|---|---|---|
+| **augmented CV** (internal + public) | **0.638** | 0.639 | 0.541 | 397 | -0.028 |
+| internal CV | 0.618 | 0.620 | 0.556 | 397 | -0.010 |
+| augmented temporal | 0.448 | 0.470 | 0.669 | 120 | -0.078 |
+| internal temporal | 0.439 | 0.498 | 0.674 | 120 | -0.139 |
+| transfer, public -> internal | 0.434 | 0.456 | 0.676 | 397 | -0.118 |
+| transfer, public -> temporal test | 0.271 | 0.293 | 0.769 | 120 | -0.132 |
+
+**1. Public shake-flask logD HELPS chromlogd: 0.618 -> 0.638 R²det (+0.020).** The gain is small and
+within the usual fold noise, but it is positive, and it goes the other way for logd itself in the
+2026-10-19 run (internal 0.806 -> augmented 0.797). The borrowed assay helps the target it does NOT
+match more than the one it does.
+
+**2. ★ THE BORROWED ASSAY IS BETTER CALIBRATED THAN THE MATCHED ONE.** Compare the transfer arm of the
+two endpoints, both trained on the SAME 4,200 public logD rows:
+
+| transfer arm, public -> internal | R²det | R² | gap = calibration cost |
+|---|---|---|---|
+| chromlogd (this run) | **0.434** | 0.456 | **0.022** |
+| logd (20261019 run) | 0.206 | 0.640 | **0.434** |
+
+For logd the public model ranks well (R² 0.640) and sits on the wrong scale (R²det 0.206) — the
+positive-bias story of wiki 2026-09-10. For chromlogd the two metrics nearly agree, bias is -0.118 and
+the real-against-predicted slope is 0.907. **Mechanism:** an RF shrinks its predictions toward the
+training mean, so the public model emits a narrower range than true logD. The internal chromlogd scale
+is itself about half as wide as logD (slope 0.54 on the 101 shared compounds, std 0.90 vs 1.32). The
+shrinkage therefore lands near the chromlogd scale by accident. Borrowing the wrong assay cost almost
+nothing in calibration here, so the raw-value decision was the right one.
+
+**3. The temporal arms hold up, unlike logd's.** chromlogd keeps R²det 0.439 / 0.448; logd went
+negative in the same arms (-0.028 / -0.331). CAUTION: do not read this as a better model. The SRB cut
+splits by registration order, and the whole chromlogd set was measured after 2026-11-13, so its newest
+block may carry less scaffold novelty than logd's. Measure `nn_tanimoto_dist` before you claim more.
+
+**4. Confidence is well behaved.** `_calibration`: rmse_cv 0.541, recal_a **-0.008** (almost no
+saturation, against logd's -0.112), recal_b **0.679** > 0, so confidence falls as the tree spread
+rises — not inverted like rlm. The gate earns its place: **177 of 397 compounds (45%) score
+conf_recal >= 0.5, and their RMSE is 0.405 against 0.541 for all** — 25% less error on the confident
+half.
+
+**Headline.** The best arm is the public-augmented CV at **R²det 0.638, RMSE 0.541** on a label whose
+own std is 0.90. logd reaches 0.797 on a std of 1.20. ChromLogD is the harder target, as its narrower
+spread predicts.
+
+**Report**: `vignettes/Bioavailability_preds.ipynb` sections 1-3. Every cell ran headless on this
+pickle (2026-12-01), including the metrics table, the 4 confidence panels, both parity figures and the
+bar figure. NOT deployed: `MLTRAIL_IDS.rf.chromlogd` is still null.
+
+---
+
+## ★ UQ REVIEW — Malinin et al. 2020, "Uncertainty in Gradient Boosting via Ensembles"
+
+*2026-12-01. arXiv 2006.10562 (v4, Apr 2021). Yandex. Code: github.com/yandex-research/GBDT-uncertainty.
+Read in full. Scored our chromlogd confidence against it with
+`scratchpad/prr_check.py` + `aleatoric_check.py` on `output/results/20261201_chromlogd_rf/chromlogd.pkl`.*
+
+**Verdict: do not adopt the method. Take one idea from it.**
+
+**What the paper does.** It builds ensembles of CatBoost models (SGB, SGLB, and a cheap virtual
+ensemble vSGLB) and splits predictive variance into two parts: knowledge (epistemic) = variance of the
+member means, data (aleatoric) = mean of the member sigmas. A member gets a sigma because it trains a
+second output head on the Normal negative log-likelihood. There is no post-hoc calibration anywhere in
+the paper. It scores uncertainty with PRR (prediction-rejection ratio, 100 = oracle, 0 = random) for
+error detection and AUC-ROC for out-of-domain detection. 8 classification and 10 UCI regression sets.
+No chemistry, no neural nets. Random forest appears only in Appendix C.
+
+**The paper's own two headline results.**
+1. For **error detection the ensembles give almost nothing**: the SGB ensemble PRR equals the single
+   model's on most sets (Adult 72 vs 72, Kick 44 vs 44, Power 31 vs 30). vSGLB is worse than the true
+   ensembles. The paper's reason: a GBDT is already an additive ensemble.
+2. For **out-of-domain detection the knowledge term is decisive**: AUC 89-100 against ~50 for total
+   uncertainty (Adult KU 89 / TU 52, Kick KU 98 / TU 45, Energy KU 100 / TU 67).
+3. Knowledge uncertainty **alone** detects errors much worse than total: Adult 49 vs 72, Kick 34 vs 44,
+   Energy 36 vs ~74, Yacht 74 vs 88.
+
+**Our method on the paper's ruler** (`uq_std` = std across the 1000 RF trees, augmented_cv unless noted):
+
+| arm | n | PRR | spearman(uq_std, abs err) |
+|---|---|---|---|
+| internal_cv | 397 | 51.4 | +0.370 |
+| ext_->_temp | 120 | 46.7 | +0.263 |
+| ext_->_internal | 397 | 46.1 | +0.334 |
+| augmented_cv | 397 | 44.6 | +0.315 |
+| internal_temp | 120 | 33.2 | +0.258 |
+| augmented_temp | 120 | 28.9 | +0.070 |
+
+CAUTION on provenance: a first pass of this table (PRR 19-35) was WRONG. The rejection curve kept the
+MOST uncertain points instead of dropping them. `scratchpad/uqlib.py:prr` now self-tests
+(oracle -> 100.0, random -> -2.0, anti-oracle -> -192.8). Use the corrected row values above.
+
+**The diagnosis.** Our PRR of 29-51 sits inside the paper's TOTAL-uncertainty band, not below it: the
+paper reports Power 30, Kick 44, Adult 72, Energy ~74, Yacht 88 for total uncertainty. So our
+knowledge-only `uq_std` already ranks errors like a normal total-uncertainty estimate. An sklearn RF
+leaf returns a mean and never a sigma, so we still hold no aleatoric term — but the cost of that gap is
+smaller than the paper's knowledge-vs-total split implies for GBDT.
+
+**What we have that the paper does not**: post-hoc calibration (`recal_a`/`recal_b` -> expected error in
+label units), split conformal (`conf_conformal`), and leave-one-fold-out calibration against leakage.
+CAUTION, measured: calibration wins **nothing** on PRR. `rank(conf_recal)` equals `rank(-uq_std)` at
+spearman +0.995 to +1.000, because `exp(-clip(a+b*s,0)/rmse)` is monotone in `s` when `b > 0`. The
+calibration buys the unit and the 0-1 webapp number, not the ranking.
+
+**Over-dispersion, not under-dispersion.** `uq_std` mean / abs-residual mean = 1.31 to 1.72 across the
+arms, and `recal_b` = 0.679 < 1. The forest spread over-states the error by about 1.5x. The
+`calibrate_confidence_params` docstring in `~/Scripts/ML_Reg.py` says "under-dispersed" — wrong for this
+endpoint.
+
+**The one idea worth taking: an aleatoric term.** Not the CatBoost machinery, which the paper itself
+shows is flat for error detection, and which would mean swapping the champion model. Candidates:
+LightGBM with a Normal NLL objective beside the RF, or a measured assay-noise term.
+**Tested the measured route and it is weak**: `chromlogd_R2` (the chromatographic fit quality, already
+in the CDD pull) is near-saturated — median 0.997, 5th percentile 0.981. spearman(R2, abs err) = +0.008
+overall, +0.048 after the tree spread is removed. The signal lives only in the tail: the **17 compounds
+with R2 < 0.98 carry RMSE 0.766 against 0.529 for the other 380**. So R2 is a useful flag on 4% of the
+set, not a rank signal across it.
+
+**Free win we are not taking.** `uq_std` is the statistic the paper shows is best for out-of-domain
+detection (AUC 89-100). We already compute it and we only use it for error ranking, its weaker job. The
+chromlogd transfer arm and the temporal arm are both covariate-shift problems where we flagged
+"scaffold novelty not measured". Use `uq_std` as the applicability-domain gate there.
+
+---
+
+## ★ RESULT — UQ task 1: the applicability-domain gate (2026-12-01)
+
+*Scripts in the session scratchpad: `task1_domain_gate.py`, `task1b_gate_gain.py`, `task1c_temporal.py`,
+`task1d_distconf.py`, `task1e_fit2feat.py`, `task1f_validate.py`, helpers in `uqlib.py`.
+All on `output/results/20261201_chromlogd_rf/chromlogd.pkl`. No model was refitted for task 1.*
+
+**The paper's premise failed. A different term from the same analysis paid off.**
+
+**1. `uq_std` is NOT an applicability-domain detector for us.** Malinin reports AUC 89-100 for the
+knowledge term against out-of-domain inputs. We measure AUC 0.75-0.81 on the CV arm (against the top
+quartile of nearest-neighbour Tanimoto distance) and **0.43-0.63 on the temporal arm** — the one that
+mimics deployment. The paper's OOD sets are rows of a *different dataset* injected into the test set.
+Our far compounds are still drug-like molecules in the same assay. The task is not the same task, so
+the 89-100 does not carry over. Do not quote it as a target.
+
+**2. The temporal split carries NO scaffold novelty.** This closes the caveat left open on 2026-12-01.
+Median nearest-neighbour distance from the temporal test to its training block = **0.187**; median
+internal-to-internal distance on a random CV split = **0.186**. They are the same. The temporal drop
+(R²det 0.638 -> 0.448) is therefore NOT explained by new chemistry. The remaining candidates are the
+smaller training block (277 internal rows against 397) and a label-distribution shift. Stop attributing
+it to novelty.
+
+**3. Conditional augmentation is real but too small to ship.** Distance to the public block (`d_pub`)
+orders the benefit of the public rows cleanly on the CV arm:
+
+| band | n | mean d_pub | RMSE internal -> augmented | R²det internal -> augmented |
+|---|---|---|---|---|
+| Q1 near pub | 100 | 0.686 | 0.497 -> 0.450 (+9.5%) | +0.613 -> +0.683 |
+| Q2 | 99 | 0.726 | 0.430 -> 0.387 (+10.0%) | +0.720 -> +0.773 |
+| Q3 | 99 | 0.755 | 0.589 -> 0.582 (+1.3%) | +0.519 -> +0.531 |
+| Q4 far pub | 99 | 0.782 | 0.676 -> **0.695 (-2.8%)** | +0.473 -> +0.443 |
+
+The public block helps near its own manifold and hurts away from it, exactly as predicted. But routing
+by a `d_pub` threshold lifts the pooled score only **0.638 -> 0.646** (flat for every threshold from q60
+to q90), and on the temporal test only **0.448 -> 0.455**. Both are inside fold noise. A linear blend
+by distance gives 0.637 — nothing. **Verdict: do not gate the augmentation.**
+
+**4. ★ THE WIN — add `d_pub` as a second term in the confidence.** `d_pub` is an error signal that the
+tree spread does not carry: spearman(`uq_std`, `d_pub`) = **+0.128**, so the two are nearly independent.
+Extending the existing fit from `|err| ~ a + b*uq_std` to `|err| ~ a + b*uq_std + c*d_pub` improves
+every measure, leave-one-fold-out on the CV arm:
+
+| sigma estimator | PRR | spearman | RMSE @45% | @60% | @75% |
+|---|---|---|---|---|---|
+| current, linear(uq_std) | 41.8 | +0.294 | 0.407 | 0.444 | 0.489 |
+| **NEW, linear(uq_std, d_pub)** | **48.1** | **+0.334** | **0.373** | **0.420** | **0.460** |
+| gamma-boosted(uq_std, d_pub) | 42.4 | +0.255 | 0.428 | 0.435 | 0.480 |
+
+**Validated out of sample.** Fit on the 277 CV rows that exclude every temporal test compound, then
+applied unchanged (`|err| = -1.627 + 0.652*uq_std + 2.253*d_pub`, rmse_cv 0.544):
+
+| arm | PRR 1-term -> 2-term | RMSE @45% 1-term -> 2-term |
+|---|---|---|
+| augmented_temp | 28.9 -> **42.5** | 0.569 -> **0.522** |
+| internal_temp | 33.2 -> **36.2** | 0.510 -> **0.502** |
+
+On the augmented temporal arm `d_pub` ALONE scores PRR 44.3 against `uq_std`'s 28.9. When the training
+set is mostly public, distance to it beats tree spread.
+
+CAUTION on the threshold: the 2-term sigma has a large negative intercept, so the `conf_recal >= 0.5`
+cutoff becomes far stricter (6/120 and 17/120 pass on the temporal arms, against 6 and 30 before).
+Re-tune `webapp.confidence_split` with the term, or the webapp will look broken.
+
+CAUTION on `d_train`: distance to the INTERNAL training block is **anti-correlated** with error on the
+temporal arms (spearman -0.199 and -0.282, PRR -12.9 and -20.0). Do not add it. Only `d_pub` works.
+
+**Deploy cost.** `deploy_endpoint` would carry the packed public fingerprint bits (4,199 x 2048 bits,
+about 1.1 MB) plus one coefficient `recal_c`. `d_pub` is one matmul per query compound.
+
+---
+
+## ★ RESULT — UQ task 2: the aleatoric term (2026-12-01)
+
+*Scripts: `task2_variance_model.py` (LOFO variance models), `task2b_weighting.py` (25 RF refits,
+background, exit 0). Baseline reproduced the pickle exactly: R²det +0.6376 against the stored 0.638.*
+
+**Verdict: no gain. Do not build the aleatoric head.**
+
+**1. A learned variance model ties the linear fit.** LightGBM with `objective='gamma'` on residual² is
+the Normal negative-log-likelihood fit for sigma², so it is the no-CatBoost equivalent of the paper's
+second output head. Leave-one-fold-out on the augmented CV arm (baseline RMSE 0.541):
+
+| sigma estimator | PRR | spearman | RMSE on the 45% most confident |
+|---|---|---|---|
+| current: clip(recal_a + recal_b*uq_std, 0) | 44.6 | +0.315 | **0.406** |
+| gamma(H237 + uq_std) | 44.9 | +0.332 | 0.408 |
+| gamma(H237 only) | 41.6 | +0.333 | 0.411 |
+| gamma(uq_std only) | 39.2 | +0.202 | 0.416 |
+
+At 397 internal compounds the linear fit is already at the ceiling. Extra capacity buys nothing. Note
+that the structure-only model (H237, no tree spread) reaches PRR 41.6 on its own and correlates only
++0.541 with `uq_std` — so a second signal does exist in the descriptors, but at this n it is noise.
+The same lesson repeats in task 1: the gamma-boosted 2-term fit lost to the plain linear 2-term fit.
+
+**2. Noise weighting does not move R²det.** Five schemes, same folds, same champion RF, same test rows:
+
+| training weight | R²det | RMSE | rows kept |
+|---|---|---|---|
+| none (current) | +0.6376 | 0.5414 | 4596 |
+| **drop assay R2 < 0.98** | **+0.6446** | 0.5361 | 4579 |
+| learned 1/sigma² | +0.6387 | 0.5406 | 4596 |
+| public x0.5 | +0.6358 | 0.5428 | 4596 |
+| assay 1/(1-R2) | +0.6190 | 0.5551 | 4596 |
+
+Every result sits within fold noise of the baseline except `assay 1/(1-R2)`, which **hurts** by 0.019 —
+the reciprocal over-weights a saturated metric (median R2 0.997), so a handful of rows dominate the
+fit. Dropping the 17 bad-fit compounds from TRAINING, while still scoring on all 397, gains **+0.007**.
+That is the measured price of the "keep all 397" decision of 2026-12-01: about nothing. Leave it.
+
+**Reconciliation.** The 2026-12-01 review predicted an aleatoric term would pay, from the paper's
+knowledge-vs-total PRR split (Adult 49 vs 72, Kick 34 vs 44). That prediction was built on our WRONG
+PRR numbers. With the corrected PRR our `uq_std` already scores like a total-uncertainty estimate, so
+there was less headroom than the review claimed. The measurement confirms it: no headroom.
+
+**What DID pay** was the other half of the same analysis — `d_pub` in the confidence (task 1, above).
+Domain distance, not label noise, is the missing input.
+
+---
+
+## UQ follow-up — distance to TRAINING as the confidence term (2026-12-01)
+
+*Cell `473d1a16` of `vignettes/Bioavailability_preds.ipynb` ("Confidence on augmented temporal split"),
+plus `fn.nn_tanimoto_dist` and `fn.fold_nn_dist` added to `python/functions.py`. Verified headless for
+all 4 ARM x REF combinations before the cell was applied.*
+
+**It works on the metric, but the coefficient has the wrong sign. Do not deploy it.**
+
+The fit on the augmented CV arm, with the temporal test compounds removed:
+
+```
+|err| = -0.022 +0.786*uq_std -0.197*d_train      <- NEGATIVE on distance
+|err| = -1.627 +0.652*uq_std +2.253*d_pub        <- positive, physically sensible
+```
+
+A negative distance coefficient says "further from the training set, SMALLER expected error". That is
+the opposite of an applicability domain. It would hand high confidence to novel chemistry. The effect
+is real in this data but it is a confound: the compounds far from the old internal block are the newer
+series, and their chromlogd measurements are the more consistent ones.
+
+Applied unchanged to the 120 held-out temporal compounds, spearman(confidence, |residual|):
+
+| arm | 1-term (uq_std) | + d_train | + d_pub |
+|---|---|---|---|
+| augmented_temp | -0.070 | -0.126 | **-0.237** |
+| internal_temp | -0.258 | **-0.287** | -0.273 |
+
+PRR tells the same story: augmented_temp 28.9 -> 34.6 (d_train) -> **42.5** (d_pub);
+internal_temp 33.2 -> **39.4** (d_train) -> 36.2 (d_pub). `d_train` beats `d_pub` ONLY on
+internal_temp, the arm whose training set holds no public rows at all. Where the training set is mostly
+public, `d_pub` wins by a wide margin.
+
+CAUTION on the plot cut: temporal confidences sit far lower than CV confidences. At the CV panel's
+`CSPLIT = 0.6`, only **1 of 120** temporal points lands on the confident side (RMSE 0.051, meaningless).
+The cell defaults to **0.45**, which puts 26-50 points there. Do not reuse 0.6 on a temporal panel.
+
+**Standing recommendation unchanged**: ship `d_pub`, not `d_train`.
+
+---
+
+## UQ follow-up 2 — the 4-way ablation and the assay-R2 filter (2026-12-01)
+
+*Cell `473d1a16` now draws 4 panels: `uq_std alone`, `+ d_pub`, `+ d_train`, `+ both`, with a `MINR2`
+knob. Verified headless for 2 arms x 2 filter settings before it was applied.*
+
+**The rule: the distance term must point at whatever dominates the training set.**
+
+spearman(confidence, |residual|) / PRR on the 120 held-out temporal compounds:
+
+| arm | train block | uq_std alone | + d_pub | + d_train | + both |
+|---|---|---|---|---|---|
+| augmented_temp | 277 internal + **4,199 public** | -0.070 / 28.9 | **-0.237 / 42.5** | -0.126 / 34.6 | -0.232 / 42.0 |
+| internal_temp | **277 internal** only | -0.258 / 33.2 | -0.273 / 36.2 | **-0.287 / 39.4** | -0.269 / 35.5 |
+
+`d_pub` wins where the training set is 94% public. `d_train` wins where it holds no public row at all.
+**`+ both` never wins** — it always lands between the two singles, because the two distances overlap
+and the third parameter costs more than it earns at 277 calibration rows. Use one distance, chosen by
+which block trained the model.
+
+**The assay-R2 filter improves every variant.** Dropping `chromlogd_R2 < 0.98` takes the test set from
+120 to 113 and the calibration rows from 277 to 267:
+
+| arm / variant | rho, all | rho, R2>=0.98 | PRR, all | PRR, R2>=0.98 |
+|---|---|---|---|---|
+| augmented_temp, uq_std alone | -0.070 | **-0.109** | 28.9 | **32.5** |
+| augmented_temp, + d_pub | -0.237 | **-0.257** | 42.5 | **43.9** |
+| internal_temp, uq_std alone | -0.258 | **-0.324** | 33.2 | **37.6** |
+| internal_temp, + d_train | -0.287 | **-0.336** | 39.4 | **41.2** |
+
+CAUTION on reading it: the filter removes noisy LABELS from the evaluation, so the confidence looks
+better without the model being better. It confirms that those 7 residuals are assay noise, not model
+error. It is a diagnostic, not an improvement. The training-side version of the same filter was
+measured separately and gains only **+0.007 R²det** (see UQ task 2).
+
+---
+
+## UQ follow-up 3 — the 0.5 cut was hiding the result (2026-12-01)
+
+*`scratchpad/adjudicate.py`, 2000x bootstrap. Cell `473d1a16` now cuts by COVER, not by an absolute
+confidence, so every panel holds the same number of compounds.*
+
+**The panel at `CSPLIT = 0.5` cannot compare the variants.** It put a different count on each confident
+side — 6, 6, 11 and 3 of 120 — because the 4 confidences live on different scales. The RMSE boxes were
+therefore comparing different sample sizes at n<=11. At that tip `uq_std alone` does read better
+(0.494 against d_pub's 0.530), and the bootstrap says that gap is a coin flip: d_pub wins it **31%** of
+the time.
+
+**At matched coverage `uq_std alone` is last at every depth.** RMSE of the most-confident k%,
+augmented_temp, n=120:
+
+| coverage | uq_std alone | + d_pub | + d_train | + both |
+|---|---|---|---|---|
+| top 5% (n=6) | **0.494** | 0.530 | 0.651 | 0.530 |
+| top 10% (n=12) | 0.558 | 0.509 | 0.522 | **0.477** |
+| top 20% (n=24) | 0.595 | 0.478 | 0.494 | **0.471** |
+| top 30% (n=36) | 0.579 | **0.523** | 0.565 | 0.518 |
+| top 45% (n=54) | 0.569 | **0.522** | 0.543 | 0.525 |
+| top 75% (n=90) | 0.601 | 0.562 | 0.595 | **0.561** |
+
+Bootstrap, probability of beating `uq_std alone`: `+ d_pub` wins **31%** at top 5%, **96%** at top 20%
+(median gap -0.100), **96%** at top 45% (-0.053). Whole-sample, no threshold: rho -0.070 (**p=0.45**,
+no evidence) for `uq_std alone` against -0.237 (**p=0.0091**) for `+ d_pub`; PRR 28.9 against 42.5.
+
+**Correction to follow-up 2**: that entry said `+ both` never wins. That held for rho and PRR only. At
+matched coverage `+ both` ties `+ d_pub` and edges it at 10%, 20% and 75%. The two are equivalent; the
+single `d_pub` term is still preferred, for one fewer parameter on 277 calibration rows.
+
+CAUTION for the webapp: the 4 confidences do not share a scale, so one fixed `confidence_split` cannot
+serve them. A cut chosen by coverage is the only fair comparison between calibration variants.
+
+---
+
+## UQ follow-up 4 — parity cell, and what `d_train` actually measures (2026-12-01)
+
+**New cell `f369027b`**, inserted after `473d1a16`: parity of the same arm, two panels
+(`uq_std alone`, `uq_std + both`), every point in terracotta with the confident ones over-plotted in
+azure. It reuses `te`, `TERMS`, `COVER` and `CSPLIT` from the cell above, and takes its cut by the same
+rule, so the two figures always agree. The legend carries n and RMSE of each side. Verified by
+exec'ing both live cells back to back.
+
+At `CSPLIT = 0.5` the highlighted group is only 3-5 of 113 compounds. At `CSPLIT = None` (COVER 0.20)
+both panels highlight 23, and the split reads **uq_std alone 0.561 against uq_std + both 0.481**.
+
+**`d_train` is NOT internal-only.** It is the distance to whatever trained that arm:
+
+| ARM | reference block for `d_train` | n |
+|---|---|---|
+| augmented_temp | internal-old **+ public** | 4,476 |
+| internal_temp | internal-old only | 277 |
+
+The CV side matches: `fn.fold_nn_dist(bits, data.fold_ids_aug)` with no `ref_ids` uses each fold's own
+training rows, public included.
+
+CAUTION on reading it: on the augmented arm the internal block sets the value anyway. Median
+`d_train(internal + public)` = **0.202**, median `d_train(internal only)` = **0.202** — identical,
+because an internal neighbour sits at median 0.187 while the nearest public one sits at 0.770. So
+`d_train` is in practice "distance to the nearest internal training compound" on both arms. That is
+exactly why `d_train` and `d_pub` carry different information: `d_pub` sees only the far public
+manifold, `d_train` is governed by the near internal neighbours.
+
+---
+
+## ★ UQ follow-up 5 — R²det on a confidence subset needs sd(y) beside it (2026-12-01)
+
+*Cell `f369027b` legend now carries n, RMSE, R², R²det and sd(y) per group, via the new
+`fn.parity_group_label`. Measured with `scratchpad/check_r2_subsets.py`, augmented_temp, MINR2 0.98,
+n=113, full-set label sd 0.888.*
+
+**R²det is NOT comparable between the two groups on its own.** `R²det = 1 - MSE/var(y)`, so selecting
+a subset changes the denominator as well as the numerator. The effect is large here:
+
+| variant / group | n | RMSE | R² | R²det | sd(y) |
+|---|---|---|---|---|---|
+| uq_std alone / below cut | 90 | 0.689 | 0.49 | 0.42 | 0.91 |
+| uq_std alone / **above** cut | 23 | **0.561** | 0.42 | **0.24** | **0.66** |
+| uq_std + both / below cut | 103 | 0.677 | 0.41 | 0.38 | 0.87 |
+| uq_std + both / **above** cut | 10 | **0.520** | **0.69** | **0.66** | 0.94 |
+
+For `uq_std alone` the two metrics tell OPPOSITE stories: RMSE improves 0.689 -> 0.561 while R²det
+collapses 0.42 -> 0.24. Check: 1 - 0.561²/0.643² = 0.239. The whole move is the denominator.
+
+**★ The finding this exposes.** `uq_std alone` partly selects on the LABEL, not on the error. RF tree
+spread is smallest near the middle of the label range, because every tree shrinks toward the training
+mean there, so "confident" comes to mean "mid-range chromlogd". Its confident group has sd(y) 0.66
+against the full set's 0.89 — a narrow mid band, not a representative slice.
+
+`uq_std + both` does not do this: its confident group holds sd(y) 0.94 at cut 0.45 and 0.70 at COVER
+0.20, both close to or above the full-set spread. It selects on error, not on label position. **This is
+a second, independent argument for the distance term**, separate from the PRR and rho evidence.
+
+Rule: never show R²det for a selected subset without sd(y) next to it. `fn.parity_group_label` now
+enforces that pairing, and its docstring says why.
+
+---
+
+## ★ RESULT — `conf_dist` beats all 4 stored confidence variants on the CV arm (2026-12-01)
+
+*Cells `6082db90` (5 panels) and `77c4e1f7` (endpoints x 2 confidences) now carry `conf_dist`, built by
+the new `fn.conf_with_distance`. Leave-one-fold-out verified: each fold's confidence reproduces exactly
+a fit made on the other folds only.*
+
+`conf_dist` fits `|residual| ~ a + b*uq_std + c*d_pub + d*d_train` and squashes it with
+`exp(-clip(sigma,0)/rmse)`, the same form as `conf_recal`, so the panels compare like with like.
+chromlogd, augmented_cv, n=397, overall RMSE 0.541:
+
+| variant | spearman | PRR | RMSE on the 45% most confident |
+|---|---|---|---|
+| conf_labelstd | -0.312 | 44.8 | 0.417 |
+| conf_rmse | -0.318 | 45.1 | 0.406 |
+| conf_recal (the deployed one) | -0.297 | 42.3 | 0.406 |
+| conf_conformal | -0.313 | 44.2 | 0.414 |
+| **conf_dist** | **-0.329** | **48.7** | **0.373** |
+
+It wins on all three measures. Against the deployed `conf_recal`: PRR 42.3 -> 48.7, and the confident
+45% drops from RMSE 0.406 to **0.373**, a 8% cut on 179 compounds. This is on the CV arm, where the
+earlier temporal-arm evidence (PRR 28.9 -> 42.5) already pointed the same way.
+
+**`fn.conf_with_distance`** handles both calibration regimes, mirroring `OUTPUT.assess_predictions`: a
+CV arm (`fold_ids`) calibrates leave-one-fold-out like `ML_Reg.apply_confidences_lofo`; a single-block
+arm (`train_ids` + `cal_df`) calibrates on the CV arm with its own test compounds removed.
+
+CAUTION: cell `77c4e1f7` builds `conf_dist` only for `data.k`, the endpoint whose features `data.d`
+currently holds. Any other endpoint shows "conf_dist not available". Rebuild `data` for that endpoint
+to fill it.
+
+**Standing recommendation, now on two arms**: fold the distance term into `ML_Reg` and deploy it. The
+open items are unchanged — the `ML_Reg.py` edit sits outside this repo and needs the user's word, and
+`webapp.confidence_split` must be re-tuned because `conf_dist` does not share `conf_recal`'s scale.
+
+---
+
+## UQ follow-up 6 — `conf_dist` IS `uq_std + both`, and the CV ablation (2026-12-01)
+
+**Equivalence proved, not asserted.** `fn.conf_with_distance` defaults to `terms=('d_pub', 'd_train')`,
+so `conf_dist` is the same estimator as `uq_std + both` in cell `473d1a16`. Checked against a
+hand-rolled leave-one-fold-out fit of `|resid| ~ a + b*uq_std + c*d_pub + d*d_train`: **max absolute
+difference 0.00e+00**, bit-identical. Cells `6082db90` and `77c4e1f7` now carry a `DTERMS` knob and
+name the terms in the panel title, so the two figures use one vocabulary.
+
+**Sanity check that fell out**: the helper with `terms=()` reproduces the deployed `conf_recal` exactly
+(rho -0.297, PRR 42.3, RMSE@45% 0.406 for both). So `conf_dist` is `conf_recal` plus distance, with
+nothing else changed. That rules out the gain coming from a different fitting routine.
+
+**The CV-arm ablation now matches the temporal one.** chromlogd, augmented_cv, n=397, RMSE 0.541:
+
+| variant | spearman | PRR | RMSE@45% |
+|---|---|---|---|
+| uq_std alone (= conf_recal) | -0.297 | 42.3 | 0.406 |
+| **uq_std + d_pub** | **-0.339** | **48.7** | **0.356** |
+| uq_std + d_train | -0.309 | 44.0 | 0.399 |
+| uq_std + both | -0.329 | 48.7 | 0.373 |
+
+★ **`d_pub` alone beats `both` on this arm too** (RMSE@45% 0.356 against 0.373), the same ranking the
+temporal arm gave. Two independent arms now agree: **ship the single `d_pub` term**. `d_train` adds a
+third parameter and takes the result backwards.
+
+---
+
+## ★ UQ follow-up 7 — the parity cells take conf_dist, and it is strictly better (2026-12-01)
+
+Cells `0f94124e` (modelling space) and `9436caf4` (raw assay units) now build their frame with
+`fn.conf_with_distance(..., fold_ids=folds, terms=DTERMS)` instead of reading the stored pred_df, so
+`SEL_CONF` accepts `conf_dist` beside the four stored variants. They reuse `bits`, `folds` and
+`DTERMS` from cell `6082db90`, the way they already reuse `K` and `ARM`.
+
+CAUTION, the bug this fixes: setting `SEL_CONF = 'conf_dist'` on the old cells raised a KeyError. Line
+`pdf = output.metrics_results[K][ARM + '_preddf']` re-read the STORED frame, which carries only the 4
+pickled conf_* columns. The local `pdf` from cell `6082db90` was overwritten before it could be used.
+
+**At the same cutoff, `conf_dist` dominates `conf_recal` on every axis.** chromlogd, augmented_cv,
+`SEL_CTF = 0.5`, full set n=397 at RMSE 0.541:
+
+| confidence | n selected | RMSE | R²det | sd(y) |
+|---|---|---|---|---|
+| conf_recal | 177 | 0.405 | 0.646 | 0.682 |
+| **conf_dist** | **184** | **0.371** | **0.717** | **0.699** |
+
+It keeps MORE compounds (184 against 177) at LOWER error (-8.4%) and HIGHER R²det. Note sd(y) rises
+too (0.699 against 0.682), so unlike the `uq_std alone` case in follow-up 5 there is no range-restriction
+caveat here — the R²det gain is real, not a denominator artefact.
+
+---
+
+## ★★ UQ follow-up 8 — a FIXED conf cutoff does not transfer; use COVERAGE (2026-12-01)
+
+*Cell `b5631bbc` ("Assess confidence threhold"). Development rows = the augmented CV arm minus every
+compound of the temporal test (n=277, RMSE 0.544). Validation = the temporal test (n=120, RMSE 0.669),
+scored with the dev calibration through `fn.conf_with_distance(..., train_ids=..., cal_df=dev)`.*
+
+**What 0.5 means.** `conf = exp(-sigma/rmse_cv)`, so a cutoff IS a promise in error units:
+`expected |err| <= -ln(cut) * rmse_cv`. At rmse_cv 0.544: **0.50 promises 0.377** (0.69 x rmse_cv),
+0.60 promises 0.278, 0.40 promises 0.499. So 0.5 is not an arbitrary round number — it is "expected
+error at most 69% of this endpoint's typical error", a definition that carries across endpoints.
+
+**But the promise breaks on the held-out block, and coverage collapses.**
+
+| cut | promise | dev kept | dev RMSE | val kept | val RMSE |
+|---|---|---|---|---|---|
+| 0.35 | 0.571 | 90% | 0.491 | 46% | 0.529 |
+| 0.40 | 0.499 | 78% | 0.484 | 28% | 0.522 |
+| 0.45 | 0.435 | 59% | 0.400 | 10% | 0.477 |
+| **0.50** | **0.377** | **46%** | **0.382** | **2.5%** | 0.725 |
+| 0.60 | 0.278 | 19% | 0.371 | 0.8% | 0.992 |
+
+On dev the promise holds (0.50 promises 0.377, delivers 0.382). On val it holds only at 0.35. At 0.50
+the cutoff keeps **3 of 120 compounds**. A fixed absolute cutoff is unusable on a new batch.
+
+**This is the confidence working, not failing.** The inputs shift and `conf_dist` follows them:
+
+| set | uq_std | d_pub | conf_dist | mean abs err |
+|---|---|---|---|---|
+| dev (CV minus test) | 0.592 | 0.728 | 0.498 | 0.398 |
+| val (temporal test) | **0.730** | 0.760 | **0.362** | **0.536** |
+
+Mean confidence falls 27% while mean error rises 35%. The estimator correctly reports that the whole
+temporal block is harder. **A collapse in mean confidence on a new batch is itself the out-of-domain
+alarm** — the signal we failed to get from `uq_std` alone in follow-up 1.
+
+**★ The rule to adopt: select by COVERAGE, not by a fixed confidence value.** Top 20% of each set:
+
+| set | cut that gives 20% | n | RMSE kept | RMSE all | gain |
+|---|---|---|---|---|---|
+| dev | 0.596 | 56 | 0.368 | 0.544 | **-32%** |
+| val | 0.422 | 24 | 0.471 | 0.669 | **-30%** |
+
+Coverage transfers almost perfectly (-32% against -30%); an absolute cutoff does not. Keep the absolute
+cutoff only as a triage PROMISE, and re-derive it per batch. `webapp.confidence_split = 0.5` should
+therefore become a coverage target, or be re-fitted on the arm that matches deployment.
+
+---
+
+## ★ RESULT — MINR2 = 0.99 does NOT improve chromlogd predictions (2026-12-01)
+
+*`scratchpad/minr2_study.py`, 18 RF fits, champion settings, `data.fold_ids_aug` and the same temporal
+split as the pickle. Baseline reproduced exactly: augmented_cv R²det 0.6376, augmented_temp 0.4484.
+Results in `scratchpad/minr2_results.csv`. Public rows carry no chromlogd assay R2 and are never
+filtered.*
+
+The design separates the two effects that a single `MINR2` knob confounds — a cleaner TRAINING set
+(a genuinely better model) and a cleaner TEST set (a cleaner yardstick, same model).
+
+**Effect of filtering TRAINING rows** (test set held fixed, so the rows are comparable):
+
+| split | test n | train R2>=0 | train R2>=0.98 | train R2>=0.99 |
+|---|---|---|---|---|
+| augmented_cv | 397 | 0.6376 | **0.6446** (+0.007) | **0.6322** (-0.005) |
+| augmented_temp | 120 | 0.4484 | **0.4415** (-0.007) | **0.4619** (+0.014) |
+
+**The two splits disagree in SIGN, for both thresholds.** 0.98 helps CV and hurts temporal; 0.99 hurts
+CV and helps temporal. Every effect is within +/-0.014 R²det. A real improvement moves both splits the
+same way. This one does not, so it is fold noise, not signal.
+
+Mechanism: 0.99 drops **71 of 397** internal compounds (17.9%), against 17 (4.3%) at 0.98. The internal
+block is what sets the chromlogd scale — the 4,199 public shake-flask rows cannot replace it — so the
+training signal lost roughly cancels the label noise removed.
+
+**Effect of filtering TEST rows** (same model, cleaner yardstick):
+
+| split | tested on all | tested on R2>=0.99 | RMSE change |
+|---|---|---|---|
+| augmented_cv | 0.5414 | 0.5208 | **-3.8%** |
+| augmented_temp | 0.6690 | 0.6460 | **-3.4%** |
+
+R²det barely moves (0.6376 -> 0.6424; 0.4484 -> 0.4499) because sd(y) falls too. So the low-R2
+compounds do carry about 4% more error, consistently on both splits — but that is assay noise in the
+reference value, not something a better model can fix. Do not quote a test-filtered RMSE as an
+improvement.
+
+**Verdict: keep all 397 and keep `MINR2 = 0` for modelling.** The 2026-12-01 decision stands. `MINR2`
+stays useful as a DIAGNOSTIC knob in the notebook cells — it shows how much of the residual is assay
+noise — but it is not a lever on predictive power.
+
+---
+
+## ★ NEW ENDPOINT — `epsa`, and the TPSA baseline it must beat (2026-12-01)
+
+**Data.** `epsa_EPSA Result` is already in the CDD snapshot `data/20261201_all_adme.csv`:
+**397 internal compounds** carry a value (the same count as chromlogd), 395 of them match an H237
+feature row. Range **58.1 - 191.0**, mean 99.7, **sd 25.2**. Other epsa columns in the pull:
+`epsa_Retention Time`, `epsa_run_date`, `epsa_Date`.
+
+**★ TPSA is ALREADY inside H237 — twice. Do not add it.**
+
+| column | what it is | range |
+|---|---|---|
+| `TPSA` | the raw RDKit descriptor | 0.0 - 702.0 |
+| `DS_TPSA` | the descriptastorus CDF-normalised copy | 0.006 - 1.000 |
+
+`spearman(TPSA, DS_TPSA) = 1.000000` exactly — a pure monotone rescale. A random forest splits on
+rank, so the two carry **identical** information to the model, and a third copy would add nothing. Any
+gain from "adding TPSA" would have to come from somewhere else.
+
+**★ The baseline any epsa model must beat.** One straight line from the free computed descriptor:
+
+```
+ePSA = 41.3 + 0.551 * TPSA      n=395,  r=0.897,  R2=0.805
+residual sd 11.1   against an ePSA sd of 25.2
+```
+
+**TPSA alone explains 80.5% of the ePSA variance.** So the ML question is NOT "can we predict ePSA" —
+a one-parameter line does that. It is whether a model can capture the remaining ~20%, which is the
+conformational / 3D polarity that TPSA cannot see and the only reason to run the assay. Report every
+epsa result against R2 0.805, not against zero. CAUTION: that 0.805 is in-sample for the 2 fitted
+coefficients; the honest comparator is a cross-validated TPSA-only fit, still to be measured.
+
+**Notebook layout.** Split into two sections. `# 1. ChromLogD` (`e39a0e15`) opens the existing work,
+its subsections renumbered `## 1.1` (`c88eb47c`) and `## 1.2` (`40ddf6f0`). `# 2. ePSA predictions`
+(`a9274aa2`, the user's own) opens the new one, with `## 2.1` (`57b8f441`) over the TPSA-vs-ePSA plot
+in `f0e966e4`. The old `## 3. Visualize all results` markdown and the `aaf6bbf8` bar-summary cell were
+removed by the user; restore them from git if the all-arms bar figure is wanted again.
+
+---
+
+## ★★ RESULT — ePSA: simple linear models BEAT the RF (2026-12-01)
+
+*`config/config_epsa.yaml` (new), `scratchpad/epsa_models.py` + `epsa_check.py`. 397 internal
+compounds, label sd 25.23 A^2, no public rows. Same 5 InChIKey-grouped folds and the same 277/120
+temporal split the pipeline builds. Pipeline RF arms written to
+`output/results/20261201_epsa_rf/epsa.pkl`; its internal_cv (RMSE 7.632, R²det 0.908) and internal_temp
+(7.900, 0.892) reproduce the harness exactly, so the two agree.*
+
+| features | n_feat | model | cv R²det | cv RMSE | temp R²det | temp RMSE |
+|---|---|---|---|---|---|---|
+| H237 | 4469 | **RidgeCV** | **0.921** | **7.10** | **0.941** | **5.83** |
+| H237 | 4469 | LassoCV | 0.921 | 7.09 | 0.925 | 6.59 |
+| H237 | 4469 | PLS-10 | 0.919 | 7.17 | 0.941 | 5.83 |
+| H237 | 4469 | RF (champion) | 0.908 | 7.63 | 0.892 | 7.90 |
+| DS_ | 200 | RF | 0.906 | 7.73 | 0.895 | 7.80 |
+| DS_ | 200 | RidgeCV | 0.850 | 9.75 | 0.911 | 7.18 |
+| DS_ | 200 | PLS-10 | 0.638 | 15.16 | 0.862 | 8.92 |
+| TPSA | 1 | OLS | 0.801 | 11.23 | 0.795 | 10.88 |
+| DS_ | 200 | OLS | 0.467 | 18.39 | **-0.131** | 25.56 |
+
+**1. ePSA is a far easier target than chromlogd** — 0.921 against 0.638. It is a bulk physical property,
+close to additive in atom contributions, so a linear model in a rich feature space fits it well.
+
+**2. ★ The RF LOSES.** RidgeCV beats it by 0.013 R²det on CV and 0.049 on the temporal arm, and PLS-10
+ties Ridge. Ridge/Lasso/PLS all land at 0.92 on CV. This is the opposite of every other ADME endpoint
+in this repo. Do not assume the champion RF transfers to a new endpoint.
+
+**3. The cross-validated TPSA floor is 0.801** (cv) / 0.795 (temporal), confirming the 0.805 in-sample
+estimate. The best model's gain over it is **+0.120 R²det, RMSE 11.23 -> 7.10, 37% less error**. So the
+model earns its place, but any ePSA result below R²det 0.80 is worse than one free descriptor.
+
+**4. ★ TPSA is fully redundant inside H237.** Removing BOTH copies (`TPSA` and `DS_TPSA`) moves cv R²det
+from 0.9206 to **0.9205** — one ten-thousandth. The other 4,467 features reconstruct it, as they must:
+TPSA is a deterministic sum of polar-atom contributions and the DS_ block already carries
+NumHAcceptors / NumHDonors / NOCount. **Adding TPSA cannot help; it was never missing.**
+
+**5. Regularisation is what matters, not the feature count.** OLS on 200 descriptors collapses
+(cv 0.467, temporal **-0.131** — worse than predicting the mean) at p=200 against n=317 training rows.
+RidgeCV on the identical features scores 0.850 / 0.911. And fingerprints DO add over descriptors for a
+linear model: 0.921 (H237) against 0.850 (DS_ only).
+
+**6. Temporal beats CV for the linear models** (Ridge 0.941 against 0.921). Same signature as chromlogd:
+the temporal split carries no scaffold novelty, so the newest block is not harder.
+
+**★ DEPLOYMENT TRADE-OFF, decide before shipping.** Ridge and PLS give **no per-row uncertainty** — no
+`uq_std`, so no `conf_recal` and no `conf_dist`. The whole confidence stack built on 2026-12-01 needs
+tree variance. Three options: (a) ship RF and pay 0.013-0.049 R²det; (b) ship Ridge for the VALUE and
+keep an RF purely as the confidence source — the pattern `webapp.value_model` already uses for chemprop
+endpoints, where the config states the confidence always comes from `adme_<ep>_h237`; (c) build a
+distance-only confidence, since `d_train` needs no tree variance at all. (b) fits the existing
+architecture with no new code path.
+
+**Config notes.** `ENDPOINT_PUBLIC_FILES.epsa: []` makes the frame internal-only, so `pub_ids` is empty
+and both `ext_->*` arms are skipped: 4 arms remain and the two augmented ones EQUAL their internal
+twins. Read `internal_cv` and `internal_temp` only. `BEST_CHEMPROP_GROUPINGS: {}` — a grouping needs at
+least one public task or stage 1 fits a NaN target scaler. `webapp.cutoffs.epsa` is a PLACEHOLDER
+(100 A^2, near the median); no triage cutoff is agreed, so the classification columns mean nothing.
+
+---
+
+## ★★ DECISION + RESULT — ePSA ships ridge for the VALUE, RF for the CONFIDENCE (2026-12-01)
+
+*User decision 2026-12-01, option (b) of the trade-off recorded above: mirror what the chemprop
+endpoints already do, where `webapp.value_model` picks the value model and the confidence always comes
+from `adme_<ep>_h237`. Notebook cells `165d2880` (arms) and `057e187d` (parity), both verified headless.
+`fn.conf_with_distance` now computes ONLY the requested `terms`, so an endpoint with no public rows
+passes `('d_train',)` and never touches `pub_ids` — it used to crash there.*
+
+**The two arms, ridge against the RF the pipeline scored on the same folds:**
+
+| model / arm | n_test | RMSE (A^2) | R² | R²det |
+|---|---|---|---|---|
+| **ridge internal_cv** | 397 | **7.098** | 0.921 | **0.921** |
+| **ridge internal_temp** | 120 | **5.833** | 0.949 | **0.941** |
+| rf internal_cv | 397 | 7.632 | 0.908 | 0.908 |
+| rf internal_temp | 120 | 7.900 | 0.893 | 0.892 |
+
+**★ The hybrid confidence works, and better than on chromlogd.** `conf_dist` built from the RF `uq_std`
+plus `d_train`, calibrated on the RIDGE residuals, at cutoff 0.5:
+
+| arm | below cut | above cut |
+|---|---|---|
+| internal_cv | n=75, RMSE **14.29**, R²det 0.48, sd(y) 19.90 | n=322, RMSE **3.82**, R²det **0.98**, sd(y) 25.62 |
+| internal_temp | n=39, RMSE 7.54, R²det 0.63, sd(y) 12.60 | n=81, RMSE **4.80**, R²det **0.95**, sd(y) 22.15 |
+
+**81% of compounds pass at 0.5** (against 46% for chromlogd) and their RMSE is **3.8 A^2 against 14.3**
+for the rest — a 3.7x separation. CAUTION on reading the R²det: here it is NOT a range-restriction
+artefact, the confident group's sd(y) is 25.62 against 19.90 for the rejected one, i.e. it spans MORE
+of the label range and still predicts it far better.
+
+**Mechanism worth keeping.** An RF trained on the same data supplies `uq_std`; ridge supplies the
+value; the calibration fits `|ridge residual| ~ a + b*uq_std + c*d_train`. The tree spread is a
+measure of local data density, so it transfers to another model's error even though the trees are not
+the model that predicts. That is why option (b) needs no new code path.
+
+**Imports.** `vignettes/Bioavailability_preds.ipynb` cell `ec32019c` gained `RidgeCV` and
+`make_pipeline`; `StandardScaler` was already there.
+
+**FIX 2026-12-01 — section 2 must switch the config first.** The ridge cells read `K`, `params` and
+`data`, which section 1 leaves set to **chromlogd**, so the first run of `165d2880` silently scored
+chromlogd. New cell `6bd86893` sits directly under the `# 2. ePSA predictions` banner and reassigns
+`params` / `output` / `data` / `K` from `config/config_epsa.yaml`, then rebuilds the frame and the
+splits. Verified by executing section 2 from a chromlogd starting state: public rows go 4199 -> 0 and
+the table returns the epsa numbers above.
+
+CAUTION both ways: the notebook holds ONE `params` / `data` / `K`, so running section 2 clobbers
+section 1's state (house rule 6 — reassign the real variable, never build a parallel one). To go back
+to chromlogd, re-run the `## params` cell `6de39ab1` and the loader `8742a453`. Nothing on disk is at
+risk: `assess_predictions` LOADS an existing pickle rather than recomputing, so the mistaken run
+overwrote nothing.
+
+**Cell `057e187d` now shows both views**, one column per arm: `fn.plot_confidence_panel` on top
+(|residual| against `conf_dist`) and the parity below, so the cut that splits the parity colours is the
+same line drawn on the panel above it. The hybrid confidence ranks the ridge error well on both arms:
+**spearman -0.41 (p=2.4e-17) on internal_cv and -0.48 (p=3e-08) on internal_temp** — stronger than
+anything measured on chromlogd, where the best was -0.35.

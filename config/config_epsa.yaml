@@ -1,0 +1,235 @@
+# ADME_ML — config for the ChromLogD study (vignettes/Bioavailability_preds.ipynb).
+#
+# Copied from config/config.yaml on 2026-12-01 and cut to TWO endpoints: chromlogd (the target) and
+# logd (the related internal assay, plus its public TDC rows). Everything else is verbatim.
+#
+# WHY A SECOND FILE: config/config.yaml serves the live webapp. webapp/app.py loops over ADME_ENDPOINTS
+# and `webapp.strict_startup: true` stops the app when an endpoint has no deployed model, so a 10th
+# endpoint there would break the webapp until a chromlogd model reaches the vault. Merge the two
+# endpoint blocks back into config/config.yaml after a --deploy_RF_all_endpoints.
+#
+# CONSUMERS: python/ADME_build_ML.py and vignettes/Bioavailability_preds.ipynb. The webapp always
+# reads config/config.yaml, so the `webapp:` block below serves only fn.endpoint_metrics_table.
+#
+# WHO READS WHAT
+#   python/ADME_build_ML.py            : RUN PATHS (ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR,
+#                                        CHEMPROP_OUTPUT_DIR, CHEMPROP_PRETRAIN_DIR), ADME_ENDPOINTS,
+#                                        ENDPOINT_PUBLIC_FILES, BEST_PUBLIC, RF_SINGLETASK,
+#                                        BEST_CHEMPROP_GROUPINGS, CHEMPROP_TRANSFER, MF_features_all_path,
+#                                        FOLD_GROUP_BY_INCHIKEY, DEPLOY, MLTRAIL_IDS, MLTRAIL_VAULT
+#   vignettes/Bioavailability_preds.ipynb: ADME_ENDPOINTS, BEST_PUBLIC, RF_SINGLETASK, METRICS_PKL_RF_DIR,
+#                                        METRICS_PKL_CP_DIR, SERAC_C, webapp
+#
+# CAUTION: PARAMS.load_params does __dict__.update(yaml), so every top-level key becomes params.<KEY>.
+# Removing a key that a method reads fails only at that call site — grep before deleting one.
+
+## ==================== RUN PATHS — CHANGE THESE FIVE TOGETHER FOR A NEW RUN ====================
+# Every path that carries a run date lives here. Bump all five to the same stamp; a mixed set silently
+# blends two runs (e.g. chemprop scored on the PREVIOUS run's RF folds).
+# ORDER: run --assess_RF_all_endpoints BEFORE --assess_CP_all_endpoints. DATA._cp_folds reads the `fold`
+# column of <METRICS_PKL_RF_DIR>/<ep>.pkl, so an empty RF dir makes chemprop build its own, incomparable folds.
+# CAUTION: `--overwrite` WRITES the CDD Vault pull to ADME_RAW_CSV. Point it at a NEW file, or the pull
+# overwrites that snapshot and the old internal data is not recoverable.
+# NOT dated, so NOT here: MF_features_all_path (the public feature cache is keyed by its own `date`
+# argument and public SMILES never change; the internal block is always recomputed).
+# epsa shares the 20261201 CDD snapshot with chromlogd; no new pull is needed (overwrite=False).
+ADME_RAW_CSV: 'data/20261201_all_adme.csv'                 # DATA.load_df_internal_exp_all reads this csv; --overwrite re-pulls from CDD Vault and rewrites it
+METRICS_PKL_RF_DIR: 'output/results/20261201_epsa_rf'      # OUTPUT.assess_predictions writes <k>.pkl here; epsa has NO public rows, so 4 arms not 6
+METRICS_PKL_CP_DIR: 'output/results/20261201_epsa_cp'      # OUTPUT.assess_predictions_cp writes <k>.pkl here (not run for epsa, see BEST_CHEMPROP_GROUPINGS)
+# The next two are read as CHEMPROP_TRANSFER.output_dir / .pretrain_dir. They are YAML anchors, so the
+# value lives HERE and the CHEMPROP_TRANSFER entries below are aliases (*name). Edit them here only.
+CHEMPROP_OUTPUT_DIR:   &cp_output_dir   'output/predictions_runs_chemprop_transfer_epsa'         # per-endpoint chemprop workdirs <grouping>_<ep>
+# SAFE TO REUSE, including after a crash: chemprop rewrites fold*/model/model_0 on every run, and the
+# transfer path never passes --ensemble-size, so no model_1 is ever left behind for ML_Reg's
+# model_*/best.pt glob to pick up. Bump it only to KEEP a finished run's workdirs for comparison.
+CHEMPROP_PRETRAIN_DIR: &cp_pretrain_dir 'output/chemprop_models/transfer_pretrain'    # persisted stage-1 checkpoints, reused per grouping
+# REUSED SILENTLY: assess_predictions_cp passes NO force_pretrain, so a cached checkpoint is loaded as
+# it is. BUMP THIS (or delete the grouping's directory) whenever the PUBLIC pool changes:
+# ENDPOINT_PUBLIC_FILES, CHEMPROP_TRANSFER.public_proxy, or a grouping's task list.
+# New INTERNAL compounds reach the pool ONLY through leak control (drop_internal_twins), so check the
+# run's `leak control (exact): dropped N of M` line — N has been 0 in every run to date (our bRo5
+# compounds never twin a public molecule), so in practice a CDD pull does NOT invalidate stage 1.
+
+## ==================== ENDPOINT DEFINITIONS ====================
+# endpoint -> in-house target column + transform to modelling space.
+# transforms: log10 (assay value must be >0), identity (already log), logit_pct (%->fraction->logit)
+# ePSA is a surface area in A^2, measured by supercritical-fluid chromatography. It is already linear
+# and strictly positive over a narrow range (58.1 - 191.0, mean 99.7, sd 25.2 on 397 compounds read
+# from CDD on 2026-12-01), so it takes the identity transform: a log10 would only compress a range
+# that spans a factor of 3.
+ADME_ENDPOINTS:
+  epsa:  {col: 'epsa_EPSA Result',  transform: identity,  unit: 'ePSA A^2'}   # the target of this study; internal only
+
+## ============ PUBLIC DATA (prebuilt parquets) + PER-ENDPOINT SELECTIONS ============
+## The two BEST_* keys below are SELECTIONS, one per endpoint: which public origins the RF augments with,
+## and which chemprop pretrain grouping wins. Their definitions live in the MODELS section further down.
+# public EXP parquet(s) per endpoint (concatenated; value already in modelling space) for the generic
+# DATA._endpoint_dfs builder. solubility/logd/mdck keep their own bespoke get_*_data methods.
+# THIS IS THE PUBLIC-SOURCE POLICY. df_all takes its public rows from exactly these files, so a file left
+# out here can never reach an RF arm or a chemprop pretrain. It replaced RF_SINGLETASK.augmented_sources on
+# 2026-09-08, which the live path never read (only the retired systematic runner did).
+# ePSA is a chromatographic measurement with NO public counterpart anywhere we hold, and no public
+# proxy was chosen: TPSA is a COMPUTED descriptor, not an assay, so it belongs in the features (it is
+# already in H237, twice: raw `TPSA` and the descriptastorus copy `DS_TPSA`), never as a public label.
+# An empty list here makes DATA._endpoint_dfs build an internal-only frame, so pub_ids stays empty and
+# OUTPUT.assess_predictions skips both ext_->* arms. 4 arms remain, and the two augmented ones equal
+# their internal twins. Report internal_cv and internal_temp; ignore the augmented duplicates.
+ENDPOINT_PUBLIC_FILES:
+  epsa: []
+
+BEST_PUBLIC:
+  epsa: []
+# Best chemprop TRANSFER grouping per endpoint — the chemprop analogue of BEST_PUBLIC above.
+# Measured 2026-09-02 (public pretrain -> frozen-encoder finetune on RF's EXACT folds; see wiki).
+# endpoint -> the stage-1 pretrain grouping that WON it. The value names an entry of
+# CHEMPROP_TRANSFER.groupings or CHEMPROP_TRANSFER.clusters below, and that entry alone defines the tasks, so
+# nothing can drift. Public rows come from the WIDE df_all, so their sources are ENDPOINT_PUBLIC_FILES above.
+# The MEASUREMENTS live in the wiki, not here (a score in a config goes stale in silence): see the champion
+# table in wiki/wiki.md for each endpoint's r2det, which model wins, and by how much.
+# CAUTION: a deploy step must compare the LIVE numbers in METRICS_PKL_RF_DIR vs METRICS_PKL_CP_DIR —
+# never assume this mapping means "ship chemprop".
+# No chemprop arm for epsa. A grouping needs at least one PUBLIC task to pretrain on, and this config
+# has none, so stage 1 would fit a NaN target scaler and every fold would score rmse=nan.
+BEST_CHEMPROP_GROUPINGS: {}
+
+## ==================== MODELS ====================
+# --- champion RF hyperparameters ---
+# Every key here is read by ADME_build_ML.py: `champion` / `seed` / `n_jobs` build every RF arm, the deployed
+# model and the webapp model (OUTPUT.__init__ -> make_model); `cv_folds` + `seed` size the internal CV
+# (select_best_combo_and_update). The systematic-runner knobs (output_dir, features_type, register_mltrail,
+# archive_public_in_trainset, augmented_sources) were REMOVED on 2026-09-08 — see ENDPOINT_PUBLIC_FILES for
+# where the public-source policy now lives.
+RF_SINGLETASK:
+  seed: 42
+  n_jobs: 32
+  cv_folds: 5
+  champion: {n_estimators: 1000, max_depth: 20, max_features: 0.3, min_samples_leaf: 2}
+# --- Chemprop TRANSFER LEARNING arm (ADME_build_ML.py: build_ML_data_CP + assess_predictions_cp) ---
+# Public pretrain -> frozen-encoder multitask finetune on internal, evaluated on RF's EXACT folds.
+# Stage 1: multitask chemprop train on PUBLIC ONLY per grouping (never sees an internal label -> cannot
+# leak into any internal fold; paid once, reused by every endpoint/fold).
+# Stage 2: per (endpoint, fold) `--checkpoint <stage1> --freeze-encoder` on that endpoint's RF fold-TRAIN
+# compounds, keeping the SAME multitask target columns (head shape must match) so the finetune uses ALL the
+# train compounds' relevant internal labels (NaN-masked where unmeasured) -- mimics production.
+# CAUTION: RF folds differ per endpoint, so a compound in hlm's train fold can be in rlm's TEST fold.
+# One finetune per (endpoint, fold); never score several endpoints from one finetuned model.
+CHEMPROP_TRANSFER:
+  chemprop_bin: ~/miniconda3/envs/chemprop/bin/chemprop   # shelled out to, so the runner can live in env ML
+  output_dir: *cp_output_dir      # set in RUN PATHS at the top of this file
+  pretrain_dir: *cp_pretrain_dir  # set in RUN PATHS at the top of this file
+  epochs_pretrain: 30
+  epochs_finetune: 30
+  patience: 15
+  seed: 42                             # drives --data-seed AND --pytorch-seed; the PyTorch seed also turns
+                                       # on Lightning's deterministic mode, so two identical runs give identical numbers
+  freeze_encoder: true                 # stage 2 trains only the FFN head (set false for a full finetune)
+  # precomputed descriptastorus DS_* columns are preferred; [] uses none. Chemprop recomputes only if
+  # molecule_featurizers is set instead. Flags MUST match between pretrain, finetune and predict.
+  descriptors: precomputed             # precomputed | featurizer | none
+  molecule_featurizers: [v1_rdkit_2d_normalized]   # used only when descriptors: featurizer
+  hp: {depth: 3, message_hidden_dim: 300, ffn_hidden_dim: 300, ffn_num_layers: 2, dropout: 0.1464, batch_size: 256, aggregation: sum}
+  # ENDPOINT groupings: tasks are internal endpoint columns, public from public_*/public_novartis_* parquets.
+  # sol_logd dropped (worst grouping for both its members, 2026-07). Task RELATEDNESS decides the outcome:
+  # `clearance` (one assay, 3 species) won 3/3; `all8` (8 heterogeneous properties) lost 5/5 (wiki 2026-09-02).
+  # Only tasks that are columns of THIS config's df_all can appear here, so the 2026-09 catalogue
+  # (clearance, permeability, sol_lipo, all8) does not apply. Lipophilicity is one assay family, the
+  # shape that won 3/3 for `clearance`.
+  groupings: {}
+  # CLUSTER groupings: tasks are the internal target endpoint + related raw Novartis pred(...) columns as
+  # auxiliary co-training tasks (prebuilt by python/build_novartis_clusters.py). Aux column names are read
+  # from the parquet schema (everything except smiles/_ik), so they are not duplicated here.
+  # PUBLIC PROXY — a task with NO public label breaks stage 1. Chemprop fits one target scaler per task,
+  # so an all-NaN column gives a NaN scaler and that head predicts NaN forever; the frozen-encoder
+  # finetune inherits the scaler and cannot repair it (seen 2026-09-22 on mdck_inh: every fold rmse=nan).
+  # A proxy fills that task's PUBLIC rows from a related public column. INTERNAL rows keep their real
+  # labels, so only stage 1 is affected, and the stage-2 head re-learns any offset on internal data.
+  # CAUTION: this is a modelling assumption, not a measurement. Record it in the wiki when you add one.
+  # epsa has NO public rows and no related public column to borrow, so no proxy is possible.
+  public_proxy: {}
+  # No cluster grouping: the Novartis cluster parquets carry mdck / ppb columns, not surface area.
+  clusters: {}
+
+## ==================== PATHS / CV POLICY ====================
+## The run-dated paths moved to RUN PATHS at the top of this file. What stays here carries no run date.
+MF_features_all_path: 'output/features/'   # DATA.build_MF_features caches PUBLIC compounds only in <date>_MF_features_<type>_public.parquet here
+# Minimum compounds for a public ORIGIN to enter an RF arm (get_internal_public_sets keeps count > this).
+# RF ONLY — chemprop reads ENDPOINT_PUBLIC_FILES straight from df_all and ignores both this and BEST_PUBLIC.
+# Lowered 1000 -> 100 on 2026-09-22 so mdck_inh's 289 ChEMBL compounds reach the RF augmented arm.
+# Verified the same day: at 100 no OTHER endpoint's combo changes, because every origin BEST_PUBLIC
+# names is far above either threshold. `--min_n` on the CLI still overrides this.
+PUBLIC_ORIGIN_MIN_N: 100
+FOLD_GROUP_BY_INCHIKEY: true   # CV folds grouped by InChIKey so a molecule's twins never split across train/test (anti-leakage)
+
+## ==================== DEPLOYMENT ====================
+# OUTPUT.deploy_all_endpoints — fit the deployable RF (internal + BEST_PUBLIC public) and register to MLTrail.
+DEPLOY:
+  features_type: 'H237'          # featurizer MLTrail re-derives at predict time (needs descriptastorus)
+  experiment_suffix: '_h237'     # new models land as adme_<endpoint><suffix> (champions adme_<endpoint> untouched)
+
+## ==================== MLTRAIL MODEL IDS — the pinned vault entries ====================
+# ONE id per endpoint per framework. Read by OUTPUT.vault_id (deploy) and webapp/app.py (serving), so
+# the same entry is appended to and served — no name matching, no dependence on registry.list() order.
+#   rf       -> adme_<ep>_h237. Supplies the CONFIDENCE for EVERY endpoint, and the value where
+#               webapp.value_model says 'rf'. Every endpoint needs one.
+#   chemprop -> adme_<ep>_cp. Supplies the VALUE only, where webapp.value_model says 'chemprop'.
+# A deploy APPENDS a new version to the id named here. `null` = not deployed yet: the deploy creates
+# the entry, prints `> PIN THIS: MLTRAIL_IDS.<framework>.<ep>: <id>`, and you paste the id back here.
+# CAUTION: an id is an identity, not a version. Repointing one at another endpoint makes the webapp
+# serve the wrong property under the right name. Audit with:
+#   python python/ADME_build_ML.py --check_mltrail_ids
+# The vault: registry.json + models/ + training_sets/. The deploy writes here and the webapp reads here.
+# CAUTION: registry.json stores ABSOLUTE model paths, so mount the vault at this same path on every machine.
+MLTRAIL_VAULT: '/data2/MLTrail_vault'
+# Nothing here is served by the live webapp, so a deploy run with THIS config touches no production id.
+MLTRAIL_IDS:
+  rf:                        # adme_<ep>_h237 — the confidence source for every endpoint
+    epsa:  null              # not deployed; the deploy creates it and prints the id to paste back
+  chemprop:                  # adme_<ep>_cp — value only, where value_model says chemprop
+    epsa:  null              # no chemprop arm for epsa
+
+## ==================== WEBAPP ====================
+SERAC_C:                    # named palette: name -> hex (quote hex; '#' is a YAML comment otherwise)
+  azure: '#0EA5CE'
+  ember: '#E65D32'
+  terracotta: '#EEA090'
+  gold: '#E8B04B'
+  olive: '#74B24A'
+  sky_blue: '#A6C8E4'
+  paper: '#E3E0DA'
+# ---- Prediction webapp (webapp/app.py) — LiveDesign-style drag-drop scorer, LOCALHOST ONLY ----
+# Scores dropped SDF/CSV compounds with the 8 champion RF (H236) models in the MLTrail vault.
+webapp:
+  host: '127.0.0.1'                # bind localhost only — chemistry data must not leave the box
+  port: 8050
+  scripts_dir: '~/Scripts'         # git clone of github.com/gtamo39/Scripts (ML_Reg, Statistics_tools)
+  strict_startup: true             # refuse to start when a pinned model does not load (no silent RF fallback)
+  run_ttl_min: 60                  # minutes a scored run stays available to the SDF export
+  max_runs: 50                     # scored runs held in memory at most; the oldest go first
+  endpoint_order: [epsa]              # column order in the grid
+  confidence_split: 0.5            # confidence > split -> azure, <= split -> ember (diverging gradient)
+  color_slope: 2.0                 # value-fade steepness per modelling-space unit from the cutoff (higher = harder edge)
+  # fn.endpoint_metrics_table indexes this map, so an endpoint without an entry raises there.
+  # CAUTION: the epsa value is a PLACEHOLDER. It sits near the median of the measured range so the
+  # metrics table can compute its classification columns; no triage cutoff is agreed for ePSA, so
+  # those columns mean nothing until the project sets one.
+  cutoffs:                         # raw-unit triage cutoff + the comparison that means FAVORABLE
+    epsa:  {value: 100,  favorable: '<'}        # PLACEHOLDER — see the caution above
+  # Which model supplies the VALUE per endpoint (winners of the AUGMENTED arm, r2, wiki 2026-09-09).
+  # The CONFIDENCE always comes from the RF model adme_<ep>_h237 — a chemprop regression head
+  # returns no per-row std — so RF stays deployed for every endpoint whatever this map says.
+  #   'rf'       -> adme_<ep>_h237  (sklearn bundle, internal + BEST_PUBLIC)
+  #   'chemprop' -> adme_<ep>_cp    (chemprop dir, public pretrain + frozen finetune)
+  # CAUTION: near-shell (dist060_agree) wins logd, mdck and caco2, but it has NO deploy path yet, so
+  # each falls back to the best model that ships. Add 'near_shell' here once it reaches MLTrail.
+  # This study deploys nothing yet, and epsa has no chemprop arm, so rf is the only option.
+  value_model:
+    epsa:  rf
+
+  # Extra MLTrail models shown as their own grid column. NOT part of the MPO formula scope.
+  extra_models:
+    - key: px_activity                  # column key; also <key>_pred / <key>_conf in filters + the CSV
+      model_id: 19                      # MLTrail id: Px_activity_1_12_rf_H237 (single_task_classification, H237)
+      label: Px activity                # column header
+      unit: 'P(1 <= n_down <= 12)'      # header subtitle — probability of the single/low-activity class
+      threshold: 0.5                    # probability >= threshold counts as favorable (green)
+      color_slope: 8.0                  # steeper fade: a probability moves at most 0.5 from the threshold
