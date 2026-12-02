@@ -4989,26 +4989,38 @@ drops the endpoint — `_discover_champions` treats an unpinned endpoint as havi
 
 ---
 
-## ★ MLTrail API parity on ePSA — values match, confidence does NOT (2026-12-02)
+## ★★ MLTrail API parity on ePSA and chromlogD — values AND confidence now match (2026-12-02)
 
-*`/home/gtamo/MLTrail/tests/test_api_epsa_internal.py`, opt-in with `MLTRAIL_INTERNAL_TESTS=1`.
-Written at the user's request; MLTrail is OUTSIDE this repo, and the user authorised the new file.*
+*`/home/gtamo/MLTrail/tests/test_api_epsa_internal.py` (opt-in, `MLTRAIL_INTERNAL_TESTS=1`) and
+`tests/test_api_conf_dist.py` (always on). MLTrail is OUTSIDE this repo; the user authorised the
+code, config and test changes there.*
 
 **VALUES: exact.** `POST /models/epsa/predict` against cell `d2dd5700`'s round trip, on the 397
-archived internal compounds: 0 nulls, max absolute difference **0.0**, value sd 24.374. What the
-service serves IS what the round-trip cell verified.
+archived internal compounds: 0 nulls, max absolute difference **0.0**, value sd 24.374.
 
-**★ CONFIDENCE: the API ignores what we deployed.** `mltrail.api.CONFIDENCE_METHODS` is
-`(None, 'conf_recal', 'vote_margin')`. Model 49 carries `conf_terms = ['d_train']` and `ref_ids`, and
-`webapp/app.py` serves the distance confidence — but the MLTrail API answers plain `conf_recal`. **The
-same model gives two different confidences depending on the caller.** The ADME webapp is correct; the
-hub API is not. Two tests pin the gap and fail when MLTrail gains the distance terms.
+**CONFIDENCE: the gap is closed.** It was real — `mltrail.api.CONFIDENCE_METHODS` had no distance
+method, so the hub served plain `conf_recal` while `webapp/app.py` served the distance formula. One
+model, two confidences. MLTrail now has `postprocess.morgan_bits` / `nn_tanimoto_dist` / `conf_dist`,
+an `api.reference_bits` loader, and `confidence: conf_dist` on both endpoints.
 
-To close it MLTrail needs a `conf_dist` method, the `ref_ids` -> archived-SMILES lookup, and Morgan
-bits at predict time. `fn.morgan_bits`, `fn.nn_tanimoto_dist` and `fn.conf_from_terms` are the three
-functions to port; `conf_from_terms` is already the single shared formula.
+| key | model | terms | max difference, hub vs ADME webapp |
+|---|---|---|---|
+| epsa | id49 v1 | `d_train` | 5.6e-17 |
+| chromlogd | id48 **v2** | `d_pub + d_train` | 1.1e-16 |
 
-**The test survives a redeploy by construction.** It reads the served version from `GET /models`
+**chromlogd id48 v2** — the user re-ran the params cell and redeployed at 07:33, so the missing
+`conf_terms` of v1 are fixed. Both endpoints now carry the distance calibration.
+
+**The two copies of the formula are held together by a parity test.** `fn.morgan_bits` and
+`mltrail.postprocess.morgan_bits` are bit-for-bit identical; `fn.conf_from_terms` and
+`postprocess.conf_dist` agree to ~1e-16. MLTrail cannot import this repo, so the duplication is
+deliberate and the test is what stops it drifting.
+
+**The API test survives a redeploy by construction.** It reads the served version from `GET /models`
 (`details(model_id, version=...)` supports pinning), so both sides come from one artifact. A frozen
 expected value, or a loose R² threshold, would both be worse: R² stays high under a mis-ordered
 feature column, which is exactly the failure this catches.
+
+**STILL OPEN — both `MLTRAIL_IDS.rf` pins are `null`** in `config_chromlogd.yaml` and
+`config_epsa.yaml`. The MLTrail hub resolves its own ids from its own config, so it is unaffected,
+but `webapp/app.py` drops an endpoint with no pin. Paste 48 and 49 in.
