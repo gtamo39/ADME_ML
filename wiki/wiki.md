@@ -4945,5 +4945,70 @@ without saying so.
 **A redeploy is required.** `confidence_terms` changes nothing for a model already in the vault; the
 coefficients and `ref_ids` are written at deploy time.
 
-**`source` now rides along in the archived training set**, so the vault copy names its own public block
-without reading the config.
+**CAUTION — the archive cannot name its own public block.** `Registry.add` runs `_training_subset`,
+which keeps only [compound_id, smiles, label] and silently drops every other column. An attempt to
+archive `source` alongside them was reverted on 2026-12-02 because mltrail discarded it. This is why
+`ref_ids` lives in the BUNDLE: it is the only place the public/training split survives.
+
+---
+
+## ★ DEPLOY STATUS — chromlogd id 48 MISSED the distance terms, epsa id 49 has them (2026-12-02)
+
+*Read back from the live vault, not from the code.*
+
+| id | name | deployed | conf_terms | ref_ids | verdict |
+|---|---|---|---|---|---|
+| 48 | `adme_chromlogd_h237` | 05:50:06 | **absent** | `{}` | serves uq_std ONLY |
+| 49 | `adme_epsa_h237` | 05:55:38 | `['d_train']` | `{d_train: 397}` | correct and complete |
+
+**Why 48 missed them.** Both configs gained `confidence_terms` at 04:23, well before both deploys. But
+`params` is a LIVE OBJECT holding an already-parsed YAML dict, and `%autoreload 2` reloads MODULES, not
+instances. The chromlogd `params` came from cell `6de39ab1`, run before 04:23, so `params.DEPLOY` had no
+`confidence_terms` and `terms` resolved to `[]`. The ePSA section re-runs `PARAMS(...).load_params()` in
+its config-switch cell `4e5a772d`, which the user ran after 04:23, so it picked the key up.
+
+**LESSON — after editing a YAML, re-run the params cell before the cell that reads it.** The bundle's
+`comment` field records which confidence was actually calibrated, so a deploy can always be audited
+without loading the artifact.
+
+**Fix for chromlogd:** re-run cell `6de39ab1`, then the deploy cell with `DRY_RUN = False`. The pin is
+still `null`, so `vault_id` resolves `adme_chromlogd_h237` by name to 48 and APPENDS a version — no
+duplicate entry.
+
+**ePSA id 49 is not missing `d_pub`.** `BEST_PUBLIC.epsa` is empty, so there is no public block to
+measure against and the deploy correctly dropped the term. `uq_std + d_train` is the complete formula
+for this endpoint.
+
+**Serving path verified on the real id 49.** `webapp._reference_bits` loaded the archived training set
+(397 rows), matched all 397 pinned ids and rebuilt a (397, 2048) bit block, printing
+`> epsa: confidence = uq_std + d_train (d_train ref 397)`. The webapp will serve the distance
+confidence for ePSA as deployed.
+
+**Both pins are still `null`** in the configs. Paste 48 and 49 into `MLTRAIL_IDS.rf`, or the webapp
+drops the endpoint — `_discover_champions` treats an unpinned endpoint as having no confidence source.
+
+---
+
+## ★ MLTrail API parity on ePSA — values match, confidence does NOT (2026-12-02)
+
+*`/home/gtamo/MLTrail/tests/test_api_epsa_internal.py`, opt-in with `MLTRAIL_INTERNAL_TESTS=1`.
+Written at the user's request; MLTrail is OUTSIDE this repo, and the user authorised the new file.*
+
+**VALUES: exact.** `POST /models/epsa/predict` against cell `d2dd5700`'s round trip, on the 397
+archived internal compounds: 0 nulls, max absolute difference **0.0**, value sd 24.374. What the
+service serves IS what the round-trip cell verified.
+
+**★ CONFIDENCE: the API ignores what we deployed.** `mltrail.api.CONFIDENCE_METHODS` is
+`(None, 'conf_recal', 'vote_margin')`. Model 49 carries `conf_terms = ['d_train']` and `ref_ids`, and
+`webapp/app.py` serves the distance confidence — but the MLTrail API answers plain `conf_recal`. **The
+same model gives two different confidences depending on the caller.** The ADME webapp is correct; the
+hub API is not. Two tests pin the gap and fail when MLTrail gains the distance terms.
+
+To close it MLTrail needs a `conf_dist` method, the `ref_ids` -> archived-SMILES lookup, and Morgan
+bits at predict time. `fn.morgan_bits`, `fn.nn_tanimoto_dist` and `fn.conf_from_terms` are the three
+functions to port; `conf_from_terms` is already the single shared formula.
+
+**The test survives a redeploy by construction.** It reads the served version from `GET /models`
+(`details(model_id, version=...)` supports pinning), so both sides come from one artifact. A frozen
+expected value, or a loose R² threshold, would both be worse: R² stays high under a mis-ordered
+feature column, which is exactly the failure this catches.

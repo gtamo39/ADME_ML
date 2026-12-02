@@ -1000,7 +1000,7 @@ class OUTPUT():
             model_id=self.vault_id(params, registry, k, 'rf', name), model=bundle, experiment_name=name,
             experiment_measure=ep['col'].split('_', 1)[1], unit=ep.get('unit', ''),
             model_type='single_task_regression', framework='sklearn', features_type=dep['features_type'],
-            training_set=train[['compound', 'smiles', 'label', 'source']], smiles_column='smiles',
+            training_set=train[['compound', 'smiles', 'label']], smiles_column='smiles',
             compound_id_column='compound', label_column='label', metrics=metrics, comment=comment))
 
         # the config line for a new, unpinned entry

@@ -145,8 +145,8 @@ class TestDeploy(unittest.TestCase):
         # recal scalars mirrored into metrics for details()/trail without loading the artifact
         for kk in ('rmse_cv', 'recal_a', 'recal_b'):
             assert kk in kw['metrics']
-        # the archived training set carries source too, so the vault copy names its own public block
-        assert list(kw['training_set'].columns) == ['compound', 'smiles', 'label', 'source']
+        # the archived training set is sliced to the canonical [compound, smiles, label]
+        assert list(kw['training_set'].columns) == ['compound', 'smiles', 'label']
         assert len(kw['training_set']) == len(data.int_ids) + len(data.pub_ids)
         # an empty vault has no id to append to, so this first deploy creates the entry
         assert kw['model_id'] is None
