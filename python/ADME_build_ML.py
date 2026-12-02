@@ -883,7 +883,8 @@ class OUTPUT():
     def deploy_endpoint(self, data, params, registry, k, dry_run=False):
         """
         -Fit the deployable RF for endpoint k on internal + selected-public (BEST_PUBLIC) rows, calibrate the
-         conf_recal confidence on the augmented CV, bundle the model + feature columns + calibration, and
+         confidence (uq_std + DEPLOY.confidence_terms) on the augmented CV, bundle the model + feature
+         columns + calibration + the distance reference ids, and
          append a VERSION to adme_<k><DEPLOY.experiment_suffix> (a first deploy creates it; features_type from DEPLOY;
          the champions adme_<k> stay untouched). The full internal+public training set is archived. Requires
          build_ML_data_<k> + get_internal_public_sets + select_best_combo_and_update already run for k.
@@ -902,7 +903,20 @@ class OUTPUT():
         Learn 3 numbers from those 1000 rows (`ML_Reg.calibrate_confidence_params`):
           - recal_a, recal_b : a straight line, expected |error| ~ a + b * uq_std
           - rmse_cv          : the RMSE of the 1000 held-out predictions
-        Those 3 numbers ARE the calibration. Nothing else is stored.
+
+        THE DISTANCE TERMS (config DEPLOY.confidence_terms, since 2026-12-02). The tree spread says how
+        much the forest disagrees with itself; it does not say whether the compound looks like anything
+        the forest was trained on. So the same 1000 rows also get a nearest-neighbour Tanimoto distance
+        (Morgan F* bits) to the public block (`d_pub`) and to their own fold's training block
+        (`d_train`), and `fn.fit_conf_terms` fits one line through all of them:
+            |error| ~ a + b*uq_std + c*d_pub + d*d_train
+        The coefficients land in the calibration as conf_terms / conf_coefs. `d_pub` is nearly
+        independent of uq_std (spearman +0.13), which is why it adds anything at all.
+        An endpoint with NO public rows drops `d_pub` and keeps `d_train` alone.
+
+        The bundle also stores `ref_ids` — WHICH compounds each distance measures against. The webapp
+        reads their SMILES back from the vault's archived training set and re-derives the bits at
+        startup, so the reference block that serves is the one that calibrated.
 
         Fit 6, the SHIPPED model. Fit one new forest on ALL 1000 internal + every public row, with nothing
         held out. The joblib bundle saves that forest AND the 3 numbers together.
@@ -910,7 +924,11 @@ class OUTPUT():
         At predict time the 200 trees each score the new compound:
           value      = mean of the 200 tree predictions
           uq_std     = spread of the 200 tree predictions
-          confidence = exp(-clip(recal_a + recal_b * uq_std, 0) / rmse_cv)      (webapp/app.py:_confidence)
+          d_pub      = nearest-neighbour Tanimoto distance to the public block
+          d_train     = the same distance to the training block
+          confidence = exp(-clip(a + b*uq_std + c*d_pub + d*d_train, 0) / rmse_cv)   (fn.conf_from_terms)
+        With no conf_terms the formula falls back to exp(-clip(recal_a + recal_b*uq_std, 0)/rmse_cv),
+        which is what every model deployed before 2026-12-02 carries.
 
         NO compound is set aside for the calibration. There is no calibration hold-out: every internal
         compound is used TWICE — once to learn the spread/error line through its held-out prediction, and
@@ -940,6 +958,16 @@ class OUTPUT():
         cal = ML_Reg.calibrate_confidence_params(cv)
         calibration = {kk: float(cal[kk]) for kk in ('rmse_cv', 'recal_a', 'recal_b', 'label_std')}
 
+        # the distance terms config DEPLOY.confidence_terms asks for; d_pub needs a public block to measure
+        terms = [t for t in dep.get('confidence_terms', []) if t != 'd_pub' or len(data.pub_ids)]
+        if terms:
+            bits = data.d.set_index('compound')[[c for c in feats if c.startswith('F')]]   #_> df=cols:[F0,...,F2047]
+            cv['residuals'] = (cv['pred_y'] - cv['real_y']).abs()
+            for t in terms:
+                cv[t] = fn.fold_nn_dist(bits, data.fold_ids_aug,
+                                        data.pub_ids if t == 'd_pub' else None).reindex(cv['compound']).values
+            calibration.update(fn.fit_conf_terms(cv, terms))
+
         # CV metrics
         cvm = ML_Reg.get_reg_metrics_from_preddf(cv, ntrain=len(cv))   #_> dict={n_train,n_test,rmse,mae,pearson_r,r2,r2det,spearman_rho}
 
@@ -950,8 +978,9 @@ class OUTPUT():
         # bundle: model + trained columns + calibration
         bundle = {'model': rf, 'feature_cols': feats, 'endpoint': k, 'features': dep['features_type'],
                   'sources': ['internal'] + list(data.combo), 'n_train': int(len(train)),
-                  'transform': ep['transform'], 'unit': ep.get('unit', ''),
-                  'calibration': calibration, 'sklearn_ver': __import__('sklearn').__version__}
+                  'transform': ep['transform'], 'unit': ep.get('unit', ''), 'calibration': calibration,
+                  'ref_ids': {t: list(data.pub_ids) if t == 'd_pub' else list(train['compound']) for t in terms},
+                  'sklearn_ver': __import__('sklearn').__version__}
         summary = {'endpoint': k, 'model_id': None, 'n_train': int(len(train)),
                    'sources': bundle['sources'], 'calibration': calibration,
                    'cv_rmse': cvm.get('rmse'), 'cv_r2': cvm.get('r2')}
@@ -963,14 +992,15 @@ class OUTPUT():
         metrics = {'rmse_cv': calibration['rmse_cv'], 'r2_cv': cvm.get('r2'), 'rho_cv': cvm.get('spearman_rho'),
                    'recal_a': calibration['recal_a'], 'recal_b': calibration['recal_b']}
         comment = (f"deployed RF on {dep['features_type']}; internal + BEST_PUBLIC ({'+'.join(bundle['sources'])}); "
-                   f"fit on {len(train)} rows; conf_recal calibrated on augmented CV; full trainset archived.")
+                   f"fit on {len(train)} rows; confidence uq_std{''.join(' + ' + t for t in terms)} "
+                   f"calibrated on augmented CV; full trainset archived.")
 
         # append a version to the endpoint's entry
         summary['model_id'] = int(registry.add(
             model_id=self.vault_id(params, registry, k, 'rf', name), model=bundle, experiment_name=name,
             experiment_measure=ep['col'].split('_', 1)[1], unit=ep.get('unit', ''),
             model_type='single_task_regression', framework='sklearn', features_type=dep['features_type'],
-            training_set=train[['compound', 'smiles', 'label']], smiles_column='smiles',
+            training_set=train[['compound', 'smiles', 'label', 'source']], smiles_column='smiles',
             compound_id_column='compound', label_column='label', metrics=metrics, comment=comment))
 
         # the config line for a new, unpinned entry

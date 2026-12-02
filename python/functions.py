@@ -4,7 +4,8 @@ from functools import lru_cache
 from glob import glob
 import numpy as np
 import pandas as pd
-from rdkit import Chem
+from rdkit import Chem, DataStructs
+from rdkit.Chem import rdFingerprintGenerator
 from joblib import Parallel, delayed
 from tqdm import tqdm
 
@@ -449,12 +450,62 @@ def fold_nn_dist(bits, fold_ids, ref_ids=None):
     return pd.Series(out, name='dist')
 
 
+def morgan_bits(smiles, n_bits=2048, radius=2):
+    """Morgan bits that reproduce the H237 `F*` columns: radius 2, 2048 bits, chirality included.
+
+    The deployed confidence needs the reference fingerprints at predict time, where only SMILES exist.
+    An unparseable SMILES gives an all-zero row, which is at distance 1.0 from everything.
+
+    :param iterable smiles: SMILES strings
+    :param int n_bits: fingerprint length, matching the F column count
+    :param int radius: Morgan radius
+    :return array: (n, n_bits) uint8 fingerprint matrix
+    """
+    smiles = list(smiles)
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=radius, fpSize=n_bits, includeChirality=True)
+    bits = np.zeros((len(smiles), n_bits), np.uint8)
+    for i, smi in enumerate(smiles):
+        mol = Chem.MolFromSmiles(smi) if isinstance(smi, str) and smi else None
+        if mol is not None:
+            DataStructs.ConvertToNumpyArray(gen.GetFingerprint(mol), bits[i])
+
+    return bits
+
+
+def fit_conf_terms(cal, terms):
+    """Least-squares fit of |residual| ~ a + b*uq_std + one coefficient per distance term.
+
+    The fit is unconstrained, unlike ML_Reg.calibrate_confidence_params, because `d_train` carries a
+    negative coefficient and a non-negative fit would drop it. conf_from_terms clips the result at 0.
+
+    :param df cal: calibration rows with residuals, uq_std and every column in `terms`
+    :param iterable terms: distance column names added to uq_std
+    :return dict: conf_terms, conf_coefs and rmse_cv — the calibration a bundle carries
+    """
+    cols = ['uq_std', *terms]
+    coefs = np.linalg.lstsq(np.c_[np.ones(len(cal)), cal[cols]], cal['residuals'], rcond=None)[0]
+
+    return {'conf_terms': list(terms), 'conf_coefs': [float(c) for c in coefs],
+            'rmse_cv': float(np.sqrt((cal['residuals'] ** 2).mean()))}
+
+
+def conf_from_terms(frame, calib):
+    """Confidence in (0, 1] from a fit_conf_terms calibration: exp(-clip(sigma, 0) / rmse_cv).
+
+    The deploy, the webapp and the notebook all call this, so the served formula cannot drift.
+
+    :param df frame: rows with uq_std and every column in calib['conf_terms']
+    :param dict calib: a calibration holding conf_terms, conf_coefs and rmse_cv
+    :return array: confidence per row
+    """
+    x = np.c_[np.ones(len(frame)), np.asarray(frame[['uq_std', *calib['conf_terms']]], float)]
+
+    return np.exp(-np.clip(x @ np.asarray(calib['conf_coefs'], float), 0, None) / calib['rmse_cv'])
+
+
 def _dist_conf(target, cal, cols):
     """exp(-sigma/rmse) where sigma is the least-squares |residual| fit of `cols`, learned on `cal`."""
-    c = np.linalg.lstsq(np.c_[np.ones(len(cal)), cal[cols]], cal['residuals'], rcond=None)[0]
-    rmse = float(np.sqrt((cal['residuals'] ** 2).mean()))
-
-    return np.exp(-np.clip(np.c_[np.ones(len(target)), target[cols]] @ c, 0, None) / rmse)
+    return conf_from_terms(target, fit_conf_terms(cal, cols[1:]))
 
 
 def conf_with_distance(pred_df, bits, pub_ids, fold_ids=None, train_ids=None, cal_df=None,

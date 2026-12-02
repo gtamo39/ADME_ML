@@ -8,14 +8,17 @@ proxy on the same host — see docs/handoff.md.
 Pipeline (reusing the MLTrail vault + the ADME config):
   startup -> open the vault at config MLTRAIL_VAULT
           -> bind each RF model by the id pinned in config MLTRAIL_IDS.rf (every endpoint)
-          -> load each estimator + trained feature columns + conf_recal calibration (from the bundle)
+          -> load each estimator + trained feature columns + the confidence calibration (from the bundle)
+          -> rebuild the distance reference fingerprints from the vault's archived training set, for a
+             model whose calibration carries conf_terms (d_pub / d_train)
           -> fallback scale = std of the archived training-set labels when no calibration is bundled
           -> bind the chemprop value models (MLTRAIL_IDS.chemprop) for the endpoints that config
              `webapp.value_model` sends to chemprop; RF still loads for every endpoint
           -> load any config `webapp.extra_models` (non-ADME MLTrail models, own grid column)
           -> with config webapp.strict_startup, stop when a required model did not load
   upload  -> read the dropped SDF/CSV once -> featurize H237 once
-          -> per model: mean (raw value) + per-tree std (-> conf_recal confidence) -> favorable flag
+          -> per model: mean (raw value) + per-tree std + the nearest-neighbour Tanimoto distance to
+             each reference block (-> confidence) -> favorable flag
           -> chemprop endpoints: REPLACE the value with the chemprop prediction, KEEP the RF confidence
           -> per extra classifier: P(positive class) + the decision margin |2p-1| as the confidence
           -> keep the run under a random run id; the SDF export must send that id back
@@ -64,7 +67,9 @@ ENDPOINT_CFG = CONFIG["ADME_ENDPOINTS"]                 # transform + unit per e
 
 # shared helpers from the configured Scripts checkout
 sys.path.insert(0, os.path.expanduser(WEBAPP.get("scripts_dir", "~/Scripts")))
+sys.path.insert(0, str(REPO_ROOT))
 import ML_Reg
+import python.functions as fn            # morgan_bits / nn_tanimoto_dist / conf_from_terms
 
 # Favorable/unfavorable cell colors (olive / red); confidence uses SERAC azure/ember (config).
 PALETTE = {
@@ -115,6 +120,39 @@ def _registry():
                                  "training_sets_dir": str(vault / "training_sets")})
 
 
+def _reference_bits(reg, model_id, bundle, calib, ep):
+    """Morgan bits of the compounds each distance term measures against, for one deployed model.
+
+    The bundle names the reference compounds (`ref_ids`); the vault holds their SMILES in the archived
+    training set. Returns {} when the model carries no distance calibration (every model deployed before
+    2026-12-02), or when a reference block cannot be rebuilt — the confidence then falls back to the
+    conf_recal formula, which needs no reference set at all."""
+    terms = (calib or {}).get("conf_terms") or []
+    if not terms:
+        return {}
+    try:
+        ts = reg.load_training_set(int(model_id))
+        smi = ts.set_index("compound_id")["smiles"] if "compound_id" in ts else ts.set_index("compound")["smiles"]
+        smi = smi[~smi.index.duplicated()]
+    except Exception as ex:
+        print(f"WARN: {ep}: training set unavailable ({ex}); confidence falls back to conf_recal", flush=True)
+        return {}
+
+    # every reference compound must be in the archive, or the distances would shift under the calibration
+    out = {}
+    for t in terms:
+        ids = [i for i in bundle.get("ref_ids", {}).get(t, []) if i in smi.index]
+        if len(ids) < len(bundle.get("ref_ids", {}).get(t, [])) or not ids:
+            print(f"WARN: {ep}: {t} reference block incomplete in the vault; "
+                  f"confidence falls back to conf_recal", flush=True)
+            return {}
+        out[t] = fn.morgan_bits(smi.loc[ids].tolist())
+    print(f"> {ep}: confidence = uq_std + {' + '.join(terms)} "
+          f"({', '.join(f'{t} ref {len(b)}' for t, b in out.items())})", flush=True)
+
+    return out
+
+
 def _discover_champions():
     """Load the deployed RF model for every endpoint, by the id pinned in config MLTRAIL_IDS.rf.
     The pin is authoritative: the vault listing is never scanned and its order never matters. Loads
@@ -148,10 +186,11 @@ def _discover_champions():
             except Exception as ex:
                 print(f"WARN: {ep}: training-label std unavailable ({ex}); sigma=1.0", flush=True)
                 sigma = 1.0
+        ref_bits = _reference_bits(reg, d["id"], bundle, calib, ep)
         cut = cutoffs.get(ep, {})
         CHAMPIONS[ep] = {
             "model": model, "feature_cols": feature_cols, "features_type": ft,
-            "calibration": calib, "sigma": sigma,
+            "calibration": calib, "sigma": sigma, "ref_bits": ref_bits,
             "transform": ENDPOINT_CFG[ep]["transform"], "unit": ENDPOINT_CFG[ep].get("unit", ""),
             "cutoff": cut.get("value"), "favorable": cut.get("favorable"), "model_id": int(d["id"]),
         }
@@ -253,11 +292,14 @@ def _svg(smiles, width=150, height=100, bond_line_width=None):
     return drawer.GetDrawingText()
 
 
-def _confidence(std, c):
+def _confidence(std, c, dists=None):
     """Per-prediction confidence in (0,1] from the tree-variance std (modelling space).
-    conf_recal when the model bundles a calibration: exp(-clip(recal_a + recal_b*std, 0)/rmse_cv);
-    else the training-label-std fallback exp(-std/sigma)."""
+    uq_std plus the bundled distance terms when the model carries them and their reference bits loaded:
+    exp(-clip(a + b*std + c*d_pub + d*d_train, 0)/rmse_cv). Else conf_recal, exp(-clip(recal_a +
+    recal_b*std, 0)/rmse_cv). Else the training-label-std fallback exp(-std/sigma)."""
     calib = c.get("calibration")
+    if dists and calib and calib.get("conf_terms"):
+        return fn.conf_from_terms(pd.DataFrame({"uq_std": std, **dists}), calib)
     if calib and np.isfinite(calib.get("rmse_cv", np.nan)) and calib["rmse_cv"] > 0:
         resid = np.clip(calib.get("recal_a", 0.0) + calib.get("recal_b", 0.0) * std, 0.0, None)
         return np.exp(-resid / calib["rmse_cv"])
@@ -346,6 +388,9 @@ def _predict_iter(df):
     done += 1
     yield "step", "featurizing", done, total
 
+    # the F* block of H237 IS the Morgan fingerprint the distance terms measure with
+    qbits = feats[[col for col in feats.columns if col.startswith("F")]].to_numpy(np.uint8)
+
     # per endpoint: mean (raw) + confidence for every valid row, indexed by _key
     ep_out = {}
     for ep, c in CHAMPIONS.items():
@@ -353,7 +398,8 @@ def _predict_iter(df):
         Xv = X.to_numpy() if hasattr(X, "to_numpy") else np.asarray(X)   # drop names: trees were fitted on a plain array
         per_tree = np.stack([est.predict(Xv) for est in c["model"].estimators_])   # (n_trees, n_valid)
         raw = _INV[c["transform"]](per_tree.mean(axis=0))
-        conf = _confidence(per_tree.std(axis=0), c)                                # (0, 1], conf_recal or fallback
+        dists = {t: fn.nn_tanimoto_dist(qbits, b) for t, b in c.get("ref_bits", {}).items()}
+        conf = _confidence(per_tree.std(axis=0), c, dists)      # (0, 1], distance terms, conf_recal or fallback
         ep_out[ep] = (raw, conf)
         done += 1
         yield "step", f"{ep} (RF)", done, total

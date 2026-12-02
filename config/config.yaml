@@ -194,6 +194,12 @@ FOLD_GROUP_BY_INCHIKEY: true   # CV folds grouped by InChIKey so a molecule's tw
 DEPLOY:
   features_type: 'H237'          # featurizer MLTrail re-derives at predict time (needs descriptastorus)
   experiment_suffix: '_h237'     # new models land as adme_<endpoint><suffix> (champions adme_<endpoint> untouched)
+  # Nearest-neighbour Tanimoto distances (Morgan F* bits) added to uq_std in the deployed confidence:
+  #   d_pub   -> distance to the BEST_PUBLIC block; dropped for an endpoint with no public rows
+  #   d_train -> distance to the rows that trained the arm
+  # [] restores the uq_std-only conf_recal. The webapp rebuilds the reference bits at startup from the
+  # training set the vault archives, so a change here needs a REDEPLOY to take effect.
+  confidence_terms: [d_pub, d_train]
 
 ## ==================== MLTRAIL MODEL IDS — the pinned vault entries ====================
 # ONE id per endpoint per framework. Read by OUTPUT.vault_id (deploy) and webapp/app.py (serving), so

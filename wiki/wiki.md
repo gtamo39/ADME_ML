@@ -4243,6 +4243,20 @@ the opposite of an applicability domain. It would hand high confidence to novel 
 is real in this data but it is a confound: the compounds far from the old internal block are the newer
 series, and their chromlogd measurements are the more consistent ones.
 
+**★ RECONCILED 2026-12-02 — the sign flips once `d_pub` joins the fit.** The two lines above are
+SEPARATE single-distance fits. The deployed calibration fits both distances together on the full
+augmented CV arm (no temporal removal), and `d_train` then comes out slightly POSITIVE:
+
+```
+|err| = -1.3715 +0.6158*uq_std +1.8789*d_pub +0.0762*d_train      chromlogd, n=397
+|err| = -1.1934 +0.4698*uq_std              +9.5351*d_train       epsa, n=397 (no public block)
+```
+
+`d_pub` absorbs the confound. Once it is in the model, `d_train` carries almost nothing for chromlogd
+(+0.08 against `d_pub`'s +1.88) and does no harm. For ePSA there is no public block, so `d_train`
+stands alone and is strongly positive. The "do not deploy it" verdict applied to `d_train` ALONE on
+chromlogd; it does not apply to the joint fit. See the deployment section dated 2026-12-02.
+
 Applied unchanged to the 120 held-out temporal compounds, spearman(confidence, |residual|):
 
 | arm | 1-term (uq_std) | + d_train | + d_pub |
@@ -4732,3 +4746,204 @@ overwrote nothing.
 same line drawn on the panel above it. The hybrid confidence ranks the ridge error well on both arms:
 **spearman -0.41 (p=2.4e-17) on internal_cv and -0.48 (p=3e-08) on internal_temp** — stronger than
 anything measured on chromlogd, where the best was -0.35.
+
+---
+
+## Deploy cells added to the notebook — NOT run (2026-12-01)
+
+*Cell `47efb9b1` under `## 1.3 Deploy to MLTrail` ends section 1; cell `4986b67a` under
+`## 2.2 Deploy to MLTrail` ends section 2. Both default to `DRY_RUN = True`. The user runs them; the
+assistant did not push.*
+
+```python
+DRY_RUN = True   # True fits and calibrates only; False APPENDS a version to the vault
+summary = output.deploy_all_endpoints(data, params, endpoints=[K], dry_run=DRY_RUN)
+```
+
+**Dry run verified with `OUTPUT.open_vault` monkeypatched to raise.** It never fired, both summaries
+returned `model_id=None`, and the mtime of `/data2/MLTrail_vault/registry.json` was identical before
+and after. Nothing reached MLTrail.
+
+| endpoint | n_train | sources | cv_rmse | cv_r2 | recal_a | recal_b | label_std |
+|---|---|---|---|---|---|---|---|
+| chromlogd | 4596 | internal + TDC:Lipophilicity_AstraZeneca | 0.5414 | 0.639 | -0.0076 | 0.6795 | 0.8993 |
+| epsa | 397 | internal | 7.6316 | 0.908 | -0.3751 | 0.6564 | 25.195 |
+
+Both reproduce the stored pickles exactly (chromlogd `_calibration` rmse_cv 0.541 / recal_a -0.0076 /
+recal_b 0.679; epsa RF internal_cv RMSE 7.632 / R²det 0.908). `recal_b > 0` on both, so neither
+confidence is inverted.
+
+**CAUTION 1 — `endpoints=[K]` is load-bearing.** `config_chromlogd.yaml` pins `MLTRAIL_IDS.rf.logd: 21`,
+which the LIVE webapp serves. Drop that argument and the deploy appends a new version to logd too.
+
+**CAUTION 2 — both ids are `null`,** so a first push CREATES the entry and prints an id. Paste it into
+the config, or the next deploy creates a second entry instead of versioning the first.
+
+**CAUTION 3 — the epsa cell deploys the RF, not ridge.** `deploy_endpoint` hardcodes
+`self.make_model(False)`, so it ships the champion RF only. That gives the CONFIDENCE source the
+2026-12-01 decision calls for, but leaves the VALUE as RF (R²det 0.908 against ridge's 0.921). A second
+consequence: `rmse_cv` 7.6316 is the RF's error, so a confidence squashed by it would be slightly
+PESSIMISTIC for ridge predictions (ridge RMSE 7.098). Both are fixed by the same change.
+
+**PROPOSED, not written** — ship ridge as the epsa value, mirroring chemprop's value/confidence split:
+1. `deploy_endpoint` gains an optional value model, fitted beside the RF; `rmse_cv` recalibrated on the
+   value model's own CV residuals.
+2. `MLTRAIL_IDS` gains a `ridge:` block beside `rf:` and `chemprop:`.
+3. `webapp.value_model: epsa: ridge`, and `webapp/app.py` learns to load it.
+Additive — it reuses the path `value_model` already defines for chemprop. Awaiting the user's go-ahead.
+
+---
+
+## ★ SANITY CHECK — every reported number reproduces (2026-12-02)
+
+*Cells `9c0c2165` (chromlogd) and `21ea594a` (ePSA), "check predictions for augmented cv". Each
+re-derives its stored arm from scratch with `ML_Reg.K_fold_by_defined_IDs` on the same id splits, then
+contrasts it with a design the pipeline deliberately does NOT use.*
+
+**chromlogd** (augmented_cv):
+
+| row | n_test | rmse | r2 | r2det | rho |
+|---|---|---|---|---|---|
+| stored pickle | 397 | 0.541 | 0.639 | 0.638 | 0.797 |
+| **fresh, same folds** | 397 | **0.541** | **0.639** | **0.638** | **0.797** |
+| plain 5-fold, internal only | 397 | 0.546 | 0.633 | 0.631 | 0.794 |
+| plain 5-fold, every row | 4596 | 0.671 | 0.686 | **0.677** | 0.818 |
+
+**ePSA** (internal_cv):
+
+| row | n_test | rmse | r2 | r2det | rho |
+|---|---|---|---|---|---|
+| stored pickle (rf) | 397 | 7.632 | 0.908 | 0.908 | 0.951 |
+| **fresh rf, same folds** | 397 | **7.632** | **0.908** | **0.908** | **0.951** |
+| fresh ridge, same folds | 397 | 7.098 | 0.921 | 0.921 | 0.964 |
+| rf, plain ungrouped 5-fold | 397 | 7.687 | 0.907 | 0.907 | 0.950 |
+
+**1. Reproducible.** Row 2 equals row 1 to every printed digit on both endpoints. Nothing reported in
+this wiki since 2026-12-01 depends on a stale pickle.
+
+**2. The InChIKey grouping costs chromlogd ~0.007 and ePSA ~0.001.** Dropping it would read 0.631 for
+chromlogd (vs the grouped 0.638 — it goes DOWN, so grouping is not costing accuracy here) and 0.907 for
+ePSA against 0.908. Neither set holds many InChIKey twins, so the anti-leakage guard is nearly free.
+
+**3. ★ Scoring public rows inflates chromlogd from 0.638 to 0.677 R²det.** A plain 5-fold over all
+4,596 rows puts TDC shake-flask compounds in the TEST set, where the pipeline only ever puts them in
+TRAIN. 4,199 of those 4,596 test rows are public and easy. **Never quote an augmented number scored on
+anything but the 397 internal compounds.**
+
+**★ BUG FOUND in `/home/gtamo/Scripts/ML_Reg.py:224`** (outside this repo, NOT fixed by the assistant).
+`run_K_Fold_Xval_Regression` builds `ID_name = np.array(features_df[[ID]])` with DOUBLE brackets, so it
+is shaped (n, 1) and every returned id is a 1-element ndarray, not a string. The returned `pred_df[ID]`
+is then unhashable: `.isin()` silently matches almost nothing (it returned 1 row of 397 here), and
+`merge` / `groupby` / `nunique` raise `TypeError: unhashable type: numpy.ndarray`. Line 1452 of the
+same file already uses the correct form, so this is a slip. `K_fold_by_defined_IDs`, which every
+pipeline arm uses, is NOT affected — the stored results are unharmed.
+Proposed fix, for the user to run:
+`sed -i '224s/np.array(features_df\[\[ID\]\])/features_df[ID].to_numpy()/' /home/gtamo/Scripts/ML_Reg.py`
+`predictions[ID] += list(test_ID)` is the only consumer, so flattening is safe for every caller.
+**Reconciled 2026-12-02:** the user asked for the naive row to go, so cell `9c0c2165` no longer calls
+`run_K_Fold_Xval_Regression` and the `np.ravel` workaround is gone with it. Cell `21ea594a` still calls
+it, but reads only `real_y`/`pred_y`, so it never touches the unhashable id column. The findings above
+stay — they were measured before the trim. The fix still matters for any other caller.
+
+---
+
+## ★ ROUND-TRIP CHECK — the deployed model re-read from the vault (2026-12-02)
+
+*Cell `8f2a6f4a` follows the chromlogD deploy `47efb9b1`; cell `d2dd5700` follows the ePSA deploy
+`4986b67a`. Both were empty cells the user had already left in place. Cell `ec32019c` gained
+`from mltrail.backends import align_features` and `from mltrail.featurizers import get_featurizer`.*
+
+**What a round trip is here.** It walks the SERVING path of `webapp/app.py`, not the training path:
+
+1. `output.open_vault(params).details(MID)` -> `joblib.load(model_path)`.
+2. `get_featurizer(bundle['features'], params.__dict__)` on `[compound, smiles]` — the H237
+   featurizer is vendored in mltrail, so this re-derives the features from SMILES.
+3. `align_features(feats, bundle['feature_cols'])`, then `model.predict(X.to_numpy())`.
+
+The notebook built its own features through `DATA._compute_MF` (parallel path). The vault builds them
+through mltrail's serial `h237`. The round trip is the only place the two paths meet.
+
+**Three rows.** Row 1 is the stored held-out arm (`augmented_cv` for chromlogd, `internal_cv` for ePSA
+— ePSA has no public rows). Rows 2 and 3 are the deployed model on the internal compounds, which it
+TRAINED on: row 2 from the vault featurizer, row 3 from the features already in `data.d`.
+
+**How to read it.** Two independent conditions:
+- **Rows 2 and 3 must agree to the digit.** They are the same model on the same molecules. A gap means
+  the serving featurizer and the training featurizer disagree, or `align_features` mis-ordered a column.
+- **Rows 2/3 must sit FAR ABOVE row 1.** They are in-sample, and a 200-tree forest memorises its
+  training set. R²det near 0.95+ is expected and proves nothing about accuracy. If they are NOT far
+  above row 1, the bundle is broken.
+
+**CAUTION — in-sample is not performance.** Row 1 is the only honest number. Never quote rows 2/3 as
+model quality; they are a plumbing check.
+
+**Precondition.** The cells read `summary[0]['model_id'] or params.MLTRAIL_IDS['rf'][K]`, and assert
+on `None`. Both ids are still `null`, so the cells only run after a deploy with `DRY_RUN = False`.
+
+**Verified, 2026-12-02.** The serving path was smoked end to end against vault id 21
+(`adme_logd_h237`, H237, 4,469 feature columns, 200 trees) with public reference molecules only:
+featurize -> align (4,469 cols, float32) -> predict, and `per_tree.mean(0) == predict`. The cell body
+was then run verbatim on a synthetic frame: the table returns the 3 named rows, `Xnb` aligns in `rt`
+compound order, and rows 2 and 3 DIVERGE when the features are deliberately corrupted — so the check
+is falsifiable, not decorative.
+
+**Note on the sklearn warning.** `X.to_numpy()` drops the column names the forest was fitted with, so
+sklearn prints `X does not have valid feature names`. That is deliberate: `webapp/app.py` predicts on a
+plain array too, and passing names would let sklearn silently re-order a mis-aligned column.
+
+---
+
+## ★★ SHIPPED — the deployed confidence is now uq_std + d_pub + d_train (2026-12-02)
+
+*Config `DEPLOY.confidence_terms`. Touches `python/functions.py`, `OUTPUT.deploy_endpoint`,
+`webapp/app.py`, all three configs, `tests/test_deploy.py`. 74 tests pass.*
+
+**The served formula.** `fn.conf_from_terms` is the single implementation; the deploy, the webapp and
+the notebook all call it, so they cannot drift.
+
+```
+conf = exp(-clip(a + b*uq_std + c*d_pub + d*d_train, 0) / rmse_cv)
+```
+
+**Where the reference fingerprints come from.** The user's design: the vault already archives each
+model's training set at `/data2/MLTrail_vault/training_sets/<id>/`. The bundle now pins `ref_ids` —
+WHICH compounds each distance measures against — and the webapp reads their SMILES back at startup and
+re-derives the bits with `fn.morgan_bits`. Pinning the ids matters because `load_training_set` concats
+every delta chunk across versions, so the raw archive is a UNION, not the current training block.
+
+`fn.morgan_bits` is verified bit-for-bit identical to the `F*` columns of the H237 featurizer
+(radius 2, 2048 bits, `includeChirality=True`), including a chiral case. Cost: 0.36 s for 4,600
+molecules, so startup is unaffected.
+
+**The deploy fit is POOLED, not LOFO.** A shipped model carries one set of coefficients, so
+`fit_conf_terms` fits all CV rows at once. Measured against the notebook's leave-one-fold-out version:
+pearson 0.989 (chromlogd) and 0.979 (epsa), max absolute confidence difference 0.065 / 0.106. The
+pooled fit reproduces what the notebook measured.
+
+**Measured on the real CV arms** (`rho` = spearman(confidence, |residual|); more negative is better):
+
+| endpoint | confidence | rho | RMSE@top50% | RMSE@top25% |
+|---|---|---|---|---|
+| chromlogd | conf_recal (uq_std only) | -0.315 | 0.415 | **0.367** |
+| chromlogd | + d_pub + d_train | **-0.355** | **0.379** | 0.383 |
+| epsa | conf_recal (uq_std only) | -0.452 | **3.101** | 2.595 |
+| epsa | + d_train | **-0.476** | 3.118 | **2.263** |
+
+**CAUTION — the gain is not uniform across coverage.** Ranking improves on both endpoints, and the
+half-coverage error drops 9% on chromlogd. But chromlogd's top QUARTER gets slightly WORSE (0.367 ->
+0.383), and ePSA's top half is flat. ePSA gains where it matters most, at the top quarter (-13%).
+
+**Three fallbacks, in order.** Distance terms when the bundle carries `conf_terms` AND the reference
+bits loaded; else `conf_recal`; else the label-std scale. So every model deployed before today keeps
+serving unchanged, including the live `adme_logd_h237` (id 21).
+
+**CAUTION — an incomplete reference block falls back rather than serving.** If the archive is missing
+even one pinned compound, `_reference_bits` returns `{}` with a WARN. A shorter reference block would
+shift every distance off the plane the calibration was fitted on, and the confidence would be wrong
+without saying so.
+
+**A redeploy is required.** `confidence_terms` changes nothing for a model already in the vault; the
+coefficients and `ref_ids` are written at deploy time.
+
+**`source` now rides along in the archived training set**, so the vault copy names its own public block
+without reading the config.
