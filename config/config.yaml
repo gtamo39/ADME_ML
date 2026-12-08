@@ -6,11 +6,11 @@
 # Point any legacy runner at that file with --config config/config_legacy_20260903.yaml.
 #
 # WHO READS WHAT
-#   python/ADME_build_ML.py            : RUN PATHS (ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR,
+#   python/ADME_build_ML.py            : RUN PATHS (DATE, ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR,
 #                                        CHEMPROP_OUTPUT_DIR, CHEMPROP_PRETRAIN_DIR), ADME_ENDPOINTS,
 #                                        ENDPOINT_PUBLIC_FILES, BEST_PUBLIC, RF_SINGLETASK,
 #                                        BEST_CHEMPROP_GROUPINGS, CHEMPROP_TRANSFER, MF_features_all_path,
-#                                        FOLD_GROUP_BY_INCHIKEY, DEPLOY, MLTRAIL_IDS, MLTRAIL_VAULT
+#                                        COLLECTIONS_CSV, FOLD_GROUP_BY_INCHIKEY, DEPLOY, MLTRAIL_IDS, MLTRAIL_VAULT
 #   vignettes/Multitask_adme_preds.ipynb: ADME_ENDPOINTS, BEST_PUBLIC, RF_SINGLETASK, METRICS_PKL_RF_DIR,
 #                                        METRICS_PKL_CP_DIR, SERAC_C, webapp
 #   webapp/app.py                      : ADME_ENDPOINTS, SERAC_C, webapp, MLTRAIL_IDS, MLTRAIL_VAULT,
@@ -19,21 +19,24 @@
 # CAUTION: PARAMS.load_params does __dict__.update(yaml), so every top-level key becomes params.<KEY>.
 # Removing a key that a method reads fails only at that call site — grep before deleting one.
 
-## ==================== RUN PATHS — CHANGE THESE FIVE TOGETHER FOR A NEW RUN ====================
-# Every path that carries a run date lives here. Bump all five to the same stamp; a mixed set silently
-# blends two runs (e.g. chemprop scored on the PREVIOUS run's RF folds).
+## ==================== RUN PATHS — CHANGE `DATE` ONLY FOR A NEW RUN ====================
+# Every path that carries a run date lives here, and each one spells the date as {DATE}.
+# PARAMS.load_params fills {DATE} from the DATE key below, so a mixed set of stamps is now impossible
+# (it used to blend two runs, e.g. chemprop scored on the PREVIOUS run's RF folds).
 # ORDER: run --assess_RF_all_endpoints BEFORE --assess_CP_all_endpoints. DATA._cp_folds reads the `fold`
 # column of <METRICS_PKL_RF_DIR>/<ep>.pkl, so an empty RF dir makes chemprop build its own, incomparable folds.
 # CAUTION: `--overwrite` WRITES the CDD Vault pull to ADME_RAW_CSV. Point it at a NEW file, or the pull
 # overwrites that snapshot and the old internal data is not recoverable.
 # NOT dated, so NOT here: MF_features_all_path (the public feature cache is keyed by its own `date`
-# argument and public SMILES never change; the internal block is always recomputed).
-ADME_RAW_CSV: 'data/20261019_all_adme.csv' # Change with new data! 'data/20260707_all_adme.csv'                 # DATA.load_df_internal_exp_all reads this csv; --overwrite re-pulls from CDD Vault and rewrites it
-METRICS_PKL_RF_DIR: 'output/results/20261019_metrics_rf'   # OUTPUT.assess_predictions writes <k>.pkl here (6 RF arms); ALSO the fold source for chemprop
-METRICS_PKL_CP_DIR: 'output/results/20261019_metrics_cp'   # OUTPUT.assess_predictions_cp writes <k>.pkl here (3 chemprop arms)
+# argument and public SMILES never change; the internal block is always recomputed) and COLLECTIONS_CSV
+# (one vault-wide map of compound -> collection, shared by every config; `--overwrite` refreshes it).
+DATE: '20261207'                           # THE ONE STAMP. Change this line only; every {DATE} below follows it.
+ADME_RAW_CSV: 'data/{DATE}_all_adme.csv'                   # DATA.load_df_internal_exp_all reads this csv; --overwrite re-pulls from CDD Vault and rewrites it
+METRICS_PKL_RF_DIR: 'output/results/{DATE}_metrics_rf'     # OUTPUT.assess_predictions writes <k>.pkl here (6 RF arms); ALSO the fold source for chemprop
+METRICS_PKL_CP_DIR: 'output/results/{DATE}_metrics_cp'     # OUTPUT.assess_predictions_cp writes <k>.pkl here (3 chemprop arms)
 # The next two are read as CHEMPROP_TRANSFER.output_dir / .pretrain_dir. They are YAML anchors, so the
 # value lives HERE and the CHEMPROP_TRANSFER entries below are aliases (*name). Edit them here only.
-CHEMPROP_OUTPUT_DIR:   &cp_output_dir   'output/predictions_runs_chemprop_transfer_20261019'   # per-endpoint chemprop workdirs <grouping>_<ep>
+CHEMPROP_OUTPUT_DIR:   &cp_output_dir   'output/predictions_runs_chemprop_transfer_{DATE}'     # per-endpoint chemprop workdirs <grouping>_<ep>
 # SAFE TO REUSE, including after a crash: chemprop rewrites fold*/model/model_0 on every run, and the
 # transfer path never passes --ensemble-size, so no model_1 is ever left behind for ML_Reg's
 # model_*/best.pt glob to pick up. Bump it only to KEEP a finished run's workdirs for comparison.
@@ -58,6 +61,8 @@ ADME_ENDPOINTS:
   mdck:       {col: 'mdck_Mean Papp A to B',                   transform: log10,     unit: 1e-6cm/s, filter: {col: 'mdck_Cell line', contains: MDR1}}  # MDR1-MDCK only (drop MDR2/MDR3)
   mdck_inh:   {col: 'mdck_Mean Papp A to B - PgP Inhibitor',   transform: log10,     unit: 1e-6cm/s, filter: {col: 'mdck_Cell line - PgP inhibitor', contains: MDR1}}  # the INHIBITOR arm's own cell-line column: 147 rows, vs 146 on 'mdck_Cell line' (one row has it blank)
   ppb:        {col: 'ppb_%Unbound',                            transform: logit_pct, unit: pct_unbound}
+  chromlogd:  {col: 'chromlogd_Chromatographic LogDpH 7.4',    transform: identity,  unit: ChromLogD7.4}   # CDD protocol 138435; merged from config_chromlogd.yaml 2026-12-08
+  epsa:       {col: 'epsa_EPSA Result',                        transform: identity,  unit: ePSA A^2}        # CDD protocol 138427; NO public rows anywhere
 
 ## ============ PUBLIC DATA (prebuilt parquets) + PER-ENDPOINT SELECTIONS ============
 ## The two BEST_* keys below are SELECTIONS, one per endpoint: which public origins the RF augments with,
@@ -83,6 +88,8 @@ ENDPOINT_PUBLIC_FILES:
   rlm:   [public_rlm.parquet, public_novartis_rlm.parquet]
   caco2: [public_caco2.parquet, public_novartis_caco2.parquet, public_admetlab_caco2.parquet]
   ppb:   [public_ppb.parquet, public_novartis_ppb.parquet]
+  chromlogd: [public_logd.parquet]   # the shake-flask logD block stands in for the chromatographic assay
+  epsa:  []                          # no public ePSA set exists, so every epsa arm is internal-only
 
 BEST_PUBLIC:
   solubility: ['thermodynamic:ChEMBL','thermodynamic:AQUA']   # PHYS removed 2026-09-22: 834 compounds, so min_n always dropped it (config said one thing, the model trained on another)
@@ -94,6 +101,8 @@ BEST_PUBLIC:
   rlm:        ['Biogen:rlm', 'Novartis-NIBR']
   caco2:      ['Novartis-NIBR', 'ADMETlab-PROTAC']
   ppb:        ['TDC:PPBR_AZ']
+  chromlogd:  ['TDC:Lipophilicity_AstraZeneca']
+  epsa:       []                     # internal-only: d_pub is dropped from the deployed confidence
 # Best chemprop TRANSFER grouping per endpoint — the chemprop analogue of BEST_PUBLIC above.
 # Measured 2026-09-02 (public pretrain -> frozen-encoder finetune on RF's EXACT folds; see wiki).
 # endpoint -> the stage-1 pretrain grouping that WON it. The value names an entry of
@@ -117,6 +126,9 @@ BEST_CHEMPROP_GROUPINGS:
   mdck:       mdck_perm
   mdck_inh:   permeability_inh   # NOT yet measured against RF — the first run sets the champion
   ppb:        ppb_fu
+  chromlogd:  lipophilicity   # NOT yet measured against RF — the first run sets the champion
+  # epsa has NO entry: with no public rows there is no stage-1 pretrain pool. Both chemprop loops
+  # skip an endpoint that is missing here, so one --deploy_CP_all_endpoints covers the rest.
 
 ## ==================== MODELS ====================
 # --- champion RF hyperparameters ---
@@ -163,6 +175,7 @@ CHEMPROP_TRANSFER:
     permeability_inh: [caco2, mdck, mdck_inh]   # the same family plus the P-gp-inhibited MDCK arm (mdck_inh only)
     sol_lipo:     [solubility, logd]     # retest as a PRETRAIN block (2026-07 verdict was for multitask prediction)
     all8:         [solubility, logd, hlm, mlm, rlm, caco2, mdck, ppb]
+    lipophilicity: [chromlogd, logd]   # the two logD readouts; public rows come from public_logd.parquet
   # CLUSTER groupings: tasks are the internal target endpoint + related raw Novartis pred(...) columns as
   # auxiliary co-training tasks (prebuilt by python/build_novartis_clusters.py). Aux column names are read
   # from the parquet schema (everything except smiles/_ik), so they are not duplicated here.
@@ -180,6 +193,7 @@ CHEMPROP_TRANSFER:
 
 ## ==================== PATHS / CV POLICY ====================
 ## The run-dated paths moved to RUN PATHS at the top of this file. What stays here carries no run date.
+COLLECTIONS_CSV: 'data/collections.csv'   # DATA._collection_map caches compound -> CDD collection names here; --overwrite re-walks the vault
 MF_features_all_path: 'output/features/'   # DATA.build_MF_features caches PUBLIC compounds only in <date>_MF_features_<type>_public.parquet here
 # Minimum compounds for a public ORIGIN to enter an RF arm (get_internal_public_sets keeps count > this).
 # RF ONLY — chemprop reads ENDPOINT_PUBLIC_FILES straight from df_all and ignores both this and BEST_PUBLIC.
@@ -226,6 +240,8 @@ MLTRAIL_IDS:
     mdck:       26
     mdck_inh:   36
     ppb:        27
+    chromlogd:  48           # adme_chromlogd_h237, v2 carries conf_dist (2026-12-02)
+    epsa:       49           # adme_epsa_h237, v1 carries conf_dist with d_train only
   chemprop:                  # adme_<ep>_cp — value only, where value_model says chemprop
     solubility: 32
     logd:       31
@@ -236,6 +252,8 @@ MLTRAIL_IDS:
     mdck:       34
     mdck_inh:   46           # adme_mdck_inh_cp, created by the 2026-09-24 --deploy_CP_all_endpoints
     ppb:        35           # kept for provenance; value_model says rf, so the webapp ignores it
+    chromlogd:  null         # not deployed; --deploy_CP_all_endpoints creates it and prints the id
+    epsa:       null         # no chemprop arm at all — see BEST_CHEMPROP_GROUPINGS
 
 ## ==================== WEBAPP ====================
 SERAC_C:                    # named palette: name -> hex (quote hex; '#' is a YAML comment otherwise)
@@ -255,7 +273,7 @@ webapp:
   strict_startup: true             # refuse to start when a pinned model does not load (no silent RF fallback)
   run_ttl_min: 60                  # minutes a scored run stays available to the SDF export
   max_runs: 50                     # scored runs held in memory at most; the oldest go first
-  endpoint_order: [solubility, logd, mdck, mdck_inh, hlm, mlm, rlm, caco2, ppb]   # column order in the grid
+  endpoint_order: [solubility, logd, chromlogd, epsa, mdck, mdck_inh, hlm, mlm, rlm, caco2, ppb]   # column order in the grid
   confidence_split: 0.5            # confidence > split -> azure, <= split -> ember (diverging gradient)
   color_slope: 2.0                 # value-fade steepness per modelling-space unit from the cutoff (higher = harder edge)
   cutoffs:                         # raw-unit triage cutoff + the comparison that means FAVORABLE
@@ -268,6 +286,8 @@ webapp:
     mdck:       {value: 10, favorable: '>='}    # 1e-6 cm/s
     mdck_inh:   {value: 10, favorable: '>='}    # 1e-6 cm/s, P-gp inhibited
     ppb:        {value: 1,  favorable: '<'}     # % unbound
+    chromlogd:  {value: 3,  favorable: '<'}     # PLACEHOLDER — copied from logd, not agreed with the chemists
+    epsa:       {value: 100, favorable: '<'}    # PLACEHOLDER — not agreed with the chemists
   # Which model supplies the VALUE per endpoint (winners of the AUGMENTED arm, r2, wiki 2026-09-09).
   # The CONFIDENCE always comes from the RF model adme_<ep>_h237 — a chemprop regression head
   # returns no per-row std — so RF stays deployed for every endpoint whatever this map says.
@@ -286,6 +306,8 @@ webapp:
     mdck_inh:   chemprop     # 0.693 (permeability_inh) vs RF 0.669 — first measurement of this arm
     caco2:      chemprop     # 0.669 (permeability)     vs RF 0.539 — flipped from rf 2026-09-24
     ppb:        rf           # RF 0.481 vs chemprop 0.146 (ppb_fu) — RF wins outright
+    chromlogd:  rf           # RF augmented_cv R2det 0.638; the chemprop arm is not measured yet
+    epsa:       rf           # RF internal_cv R2det 0.908; ridge scores 0.921 but has no deploy path
 
   # Extra MLTrail models shown as their own grid column. NOT part of the MPO formula scope.
   extra_models:

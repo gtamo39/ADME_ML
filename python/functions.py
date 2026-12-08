@@ -12,6 +12,33 @@ from tqdm import tqdm
 IKCACHE = 'autoresearch/predict_adme/_ikcache'   # compound -> _ik parquets, one per public/internal source
 
 
+def cdd_vault_df(columns, vault=7108, token_file='~/.cdd_token', page_size=1000):
+    """Read every molecule of a CDD vault in ONE walk of ``/vaults/{v}/molecules``.
+
+    CDD has no server-side collection filter, so ``get_library.get_df`` repeats this walk one time per
+    collection (vault 7108 has 20). One walk for everything is much faster, and it also returns the
+    molecules that are in no collection. One row per (molecule, batch); a molecule with no batch gives
+    one row. The columns resolve as in ``get_df`` (``get_library.ColumnResolver``: top level, batch,
+    ``molecule_fields``, ``batch_fields``; cells are str, empty = no value). The name ``collection``
+    gives the molecule's collection names, joined by ``;`` (empty = in no collection). GET requests
+    only; the token stays in the session. Ported from MS_ML/python/functions.py (2026-11-19).
+
+    :param list columns: CDD field names, e.g. ['name', 'collection']
+    :param int vault: CDD vault id
+    :param str token_file: one-line CDD token file
+    :param int page_size: molecules per request
+    :return: df with `columns`, one row per batch
+    """
+    from get_library import API_BASE, ColumnResolver, load_token, make_session
+    from get_protocol_data import _paginate
+    s, res = make_session(load_token(token_file)), ColumnResolver(columns)
+    mols = tqdm(_paginate(s, f'{API_BASE}/vaults/{vault}/molecules', page_size=page_size), desc='CDD molecules', unit='mol')
+    rows = [res.resolve_row(m, b, ';'.join(c['name'] for c in (m.get('collections') or []) if isinstance(c, dict) and c.get('name')))
+            for m in mols for b in (m.get('batches') or [None])]
+    res.warn_unmatched()   # a name that matches no CDD field gives an empty column and a WARN line, as in get_df
+    return pd.DataFrame(rows, columns=columns)
+
+
 def smiles_to_inchikeys(smiles, n_jobs=32, chunk=2000, v=True):
     """Parallel SMILES -> InChIKey with a progress bar.
 
@@ -506,6 +533,54 @@ def conf_from_terms(frame, calib):
 def _dist_conf(target, cal, cols):
     """exp(-sigma/rmse) where sigma is the least-squares |residual| fit of `cols`, learned on `cal`."""
     return conf_from_terms(target, fit_conf_terms(cal, cols[1:]))
+
+
+def collection_folds(ids, collections, groups, pub_ids=None):
+    """Leave-one-collection-group-out splits: one fold per group, that group held out.
+
+    The augmented arm keeps every public row in TRAIN, exactly like DATA.fold_ids_aug, so the only thing
+    that moves between folds is which internal collections are held out. The match is on the EXACT
+    `Collections` value, not on a split of it, because a compound in two collections carries one joined
+    string: hold out 'AP' and 'AP;AA' together to take the whole AP block. A compound whose value is in
+    no group never leaves TRAIN, and the printed line says how many those are.
+
+    :param ids: internal compound ids to split (e.g. data.int_ids)
+    :param series collections: compound -> Collections string, the ';'-joined CDD names
+    :param list groups: one list of Collections VALUES per fold, e.g. [['AJ'], ['AP', 'AP;AA']]
+    :param list pub_ids: public ids appended to every TRAIN block; None = internal only
+    :return list: [[train_ids, test_ids], ...], one entry per group, in the order given
+    """
+    ids = pd.Index(ids)
+    col = pd.Series(collections).reindex(ids)
+    folds = []
+    for g in groups:
+        held = col.isin(list(g))
+        assert held.any(), f'no compound carries a Collections value of {list(g)} — check the exact string'
+        folds.append([ids[~held].tolist() + list(pub_ids or []), ids[held].tolist()])
+
+    never = int((~col.isin([v for g in groups for v in g])).sum())
+    print(f'> collection folds: {[len(te) for _, te in folds]} held out, {never} always in train, '
+          f'{len(pub_ids or [])} public in every train block')
+    return folds
+
+
+def fold_metrics_table(preddf, labels, folds=None):
+    """One metrics row per fold of a CV arm, labelled by what that fold held out.
+
+    `test_std` sits beside the metrics on purpose: R2det is the ratio of the error to the label spread,
+    so a fold whose held-out compounds are all alike reports a poor R2det even from a good model.
+
+    :param df preddf: predictions with a 1-indexed `fold` column (ML_Reg.K_fold_by_defined_IDs)
+    :param list labels: one label per fold, in fold order
+    :param list folds: the [[train_ids, test_ids], ...] that produced preddf, for the per-fold n_train
+    :return df: one row per fold
+    """
+    import ML_Reg
+    rows = [{'held out': lab, 'test_std': round(float(preddf.loc[preddf['fold'] == i, 'real_y'].std()), 3),
+             **ML_Reg.get_reg_metrics_from_preddf(preddf[preddf['fold'] == i], v=False,
+                                                  ntrain=len(folds[i - 1][0]) if folds else None)}
+            for i, lab in enumerate(labels, 1)]
+    return pd.DataFrame(rows)[['held out', 'n_train', 'n_test', 'test_std', 'rmse', 'r2', 'r2det', 'spearman_rho']]
 
 
 def conf_with_distance(pred_df, bits, pub_ids, fold_ids=None, train_ids=None, cal_df=None,

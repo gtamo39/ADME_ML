@@ -12,30 +12,33 @@
 # reads config/config.yaml, so the `webapp:` block below serves only fn.endpoint_metrics_table.
 #
 # WHO READS WHAT
-#   python/ADME_build_ML.py            : RUN PATHS (ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR,
+#   python/ADME_build_ML.py            : RUN PATHS (DATE, ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR,
 #                                        CHEMPROP_OUTPUT_DIR, CHEMPROP_PRETRAIN_DIR), ADME_ENDPOINTS,
 #                                        ENDPOINT_PUBLIC_FILES, BEST_PUBLIC, RF_SINGLETASK,
 #                                        BEST_CHEMPROP_GROUPINGS, CHEMPROP_TRANSFER, MF_features_all_path,
-#                                        FOLD_GROUP_BY_INCHIKEY, DEPLOY, MLTRAIL_IDS, MLTRAIL_VAULT
+#                                        COLLECTIONS_CSV, FOLD_GROUP_BY_INCHIKEY, DEPLOY, MLTRAIL_IDS, MLTRAIL_VAULT
 #   vignettes/Bioavailability_preds.ipynb: ADME_ENDPOINTS, BEST_PUBLIC, RF_SINGLETASK, METRICS_PKL_RF_DIR,
 #                                        METRICS_PKL_CP_DIR, SERAC_C, webapp
 #
 # CAUTION: PARAMS.load_params does __dict__.update(yaml), so every top-level key becomes params.<KEY>.
 # Removing a key that a method reads fails only at that call site — grep before deleting one.
 
-## ==================== RUN PATHS — CHANGE THESE FIVE TOGETHER FOR A NEW RUN ====================
-# Every path that carries a run date lives here. Bump all five to the same stamp; a mixed set silently
-# blends two runs (e.g. chemprop scored on the PREVIOUS run's RF folds).
+## ==================== RUN PATHS — CHANGE `DATE` ONLY FOR A NEW RUN ====================
+# Every path that carries a run date lives here, and each one spells the date as {DATE}.
+# PARAMS.load_params fills {DATE} from the DATE key below, so a mixed set of stamps is now impossible
+# (it used to blend two runs, e.g. chemprop scored on the PREVIOUS run's RF folds).
 # ORDER: run --assess_RF_all_endpoints BEFORE --assess_CP_all_endpoints. DATA._cp_folds reads the `fold`
 # column of <METRICS_PKL_RF_DIR>/<ep>.pkl, so an empty RF dir makes chemprop build its own, incomparable folds.
 # CAUTION: `--overwrite` WRITES the CDD Vault pull to ADME_RAW_CSV. Point it at a NEW file, or the pull
 # overwrites that snapshot and the old internal data is not recoverable.
 # NOT dated, so NOT here: MF_features_all_path (the public feature cache is keyed by its own `date`
-# argument and public SMILES never change; the internal block is always recomputed).
+# argument and public SMILES never change; the internal block is always recomputed) and COLLECTIONS_CSV
+# (one vault-wide map of compound -> collection, shared by every config; `--overwrite` refreshes it).
 # epsa shares the 20261201 CDD snapshot with chromlogd; no new pull is needed (overwrite=False).
-ADME_RAW_CSV: 'data/20261201_all_adme.csv'                 # DATA.load_df_internal_exp_all reads this csv; --overwrite re-pulls from CDD Vault and rewrites it
-METRICS_PKL_RF_DIR: 'output/results/20261201_epsa_rf'      # OUTPUT.assess_predictions writes <k>.pkl here; epsa has NO public rows, so 4 arms not 6
-METRICS_PKL_CP_DIR: 'output/results/20261201_epsa_cp'      # OUTPUT.assess_predictions_cp writes <k>.pkl here (not run for epsa, see BEST_CHEMPROP_GROUPINGS)
+DATE: '20261201'                           # THE ONE STAMP. Change this line only; every {DATE} below follows it.
+ADME_RAW_CSV: 'data/{DATE}_all_adme.csv'                   # DATA.load_df_internal_exp_all reads this csv; --overwrite re-pulls from CDD Vault and rewrites it
+METRICS_PKL_RF_DIR: 'output/results/{DATE}_epsa_rf'         # OUTPUT.assess_predictions writes <k>.pkl here; epsa has NO public rows, so 4 arms not 6
+METRICS_PKL_CP_DIR: 'output/results/{DATE}_epsa_cp'         # OUTPUT.assess_predictions_cp writes <k>.pkl here (not run for epsa, see BEST_CHEMPROP_GROUPINGS)
 # The next two are read as CHEMPROP_TRANSFER.output_dir / .pretrain_dir. They are YAML anchors, so the
 # value lives HERE and the CHEMPROP_TRANSFER entries below are aliases (*name). Edit them here only.
 CHEMPROP_OUTPUT_DIR:   &cp_output_dir   'output/predictions_runs_chemprop_transfer_epsa'         # per-endpoint chemprop workdirs <grouping>_<ep>
@@ -151,6 +154,7 @@ CHEMPROP_TRANSFER:
 
 ## ==================== PATHS / CV POLICY ====================
 ## The run-dated paths moved to RUN PATHS at the top of this file. What stays here carries no run date.
+COLLECTIONS_CSV: 'data/collections.csv'   # DATA._collection_map caches compound -> CDD collection names here; --overwrite re-walks the vault
 MF_features_all_path: 'output/features/'   # DATA.build_MF_features caches PUBLIC compounds only in <date>_MF_features_<type>_public.parquet here
 # Minimum compounds for a public ORIGIN to enter an RF arm (get_internal_public_sets keeps count > this).
 # RF ONLY — chemprop reads ENDPOINT_PUBLIC_FILES straight from df_all and ignores both this and BEST_PUBLIC.

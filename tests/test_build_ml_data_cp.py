@@ -171,8 +171,13 @@ class TestBuildMLDataCP(unittest.TestCase):
         # no entry points at a grouping that does not exist
         unknown = {ep: g for ep, g in cfg['BEST_CHEMPROP_GROUPINGS'].items() if g not in cat}
         assert not unknown, unknown
-        # every endpoint is mapped, and each value is a bare grouping NAME (no measurements in the config)
-        assert set(cfg['BEST_CHEMPROP_GROUPINGS']) == set(cfg['ADME_ENDPOINTS'])
+        # every mapped endpoint exists, and each value is a bare grouping NAME (no measurements in the config)
+        # an endpoint MAY be absent: with no public rows there is no stage-1 pool, so both chemprop
+        # loops skip it (epsa, 2026-12-08). What must never happen is a mapping to an unknown endpoint.
+        assert set(cfg['BEST_CHEMPROP_GROUPINGS']) <= set(cfg['ADME_ENDPOINTS'])
+        # an endpoint is skipped ONLY when it has no public file to pretrain on
+        assert all(cfg['ENDPOINT_PUBLIC_FILES'].get(ep) == [] for ep in
+                   set(cfg['ADME_ENDPOINTS']) - set(cfg['BEST_CHEMPROP_GROUPINGS']))
         assert all(isinstance(g, str) for g in cfg['BEST_CHEMPROP_GROUPINGS'].values())
         # the retired duplicate mapping is gone (it contradicted the verdicts)
         assert 'endpoint_grouping' not in cfg['CHEMPROP_TRANSFER']

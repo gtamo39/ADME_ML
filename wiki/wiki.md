@@ -4741,9 +4741,11 @@ to chromlogd, re-run the `## params` cell `6de39ab1` and the loader `8742a453`. 
 risk: `assess_predictions` LOADS an existing pickle rather than recomputing, so the mistaken run
 overwrote nothing.
 
-**Cell `057e187d` now shows both views**, one column per arm: `fn.plot_confidence_panel` on top
-(|residual| against `conf_dist`) and the parity below, so the cut that splits the parity colours is the
-same line drawn on the panel above it. The hybrid confidence ranks the ridge error well on both arms:
+**Cell `057e187d` now shows both views**, one column per arm. **Layout changed 2026-12-08:** the
+parity is on TOP and `fn.plot_confidence_panel` (|residual| against `conf_dist`) is BELOW, which
+matches the collection panels `825a4676` and `b9f3c320`. The parity no longer colours the confident
+points, and it has no legend; the confidence cut is now shown only on the lower panel. The hybrid
+confidence ranks the ridge error well on both arms:
 **spearman -0.41 (p=2.4e-17) on internal_cv and -0.48 (p=3e-08) on internal_temp** — stronger than
 anything measured on chromlogd, where the best was -0.35.
 
@@ -4776,8 +4778,10 @@ confidence is inverted.
 **CAUTION 1 — `endpoints=[K]` is load-bearing.** `config_chromlogd.yaml` pins `MLTRAIL_IDS.rf.logd: 21`,
 which the LIVE webapp serves. Drop that argument and the deploy appends a new version to logd too.
 
-**CAUTION 2 — both ids are `null`,** so a first push CREATES the entry and prints an id. Paste it into
-the config, or the next deploy creates a second entry instead of versioning the first.
+**CAUTION 2 — both ids are `null`,** so a first push CREATES the entry and prints an id.
+**CORRECTED 2026-12-08:** the next deploy does NOT create a second entry. With no pin, `OUTPUT.vault_id`
+looks up the newest entry with the same `experiment_name` and appends to it; chromlogd went id48 v1 -> v2
+this way. The pin is still worth pasting, because `webapp/app.py` drops an endpoint that has no pin.
 
 **CAUTION 3 — the epsa cell deploys the RF, not ridge.** `deploy_endpoint` hardcodes
 `self.make_model(False)`, so it ships the champion RF only. That gives the CONFIDENCE source the
@@ -5024,3 +5028,375 @@ feature column, which is exactly the failure this catches.
 **STILL OPEN — both `MLTRAIL_IDS.rf` pins are `null`** in `config_chromlogd.yaml` and
 `config_epsa.yaml`. The MLTrail hub resolves its own ids from its own config, so it is unaffected,
 but `webapp/app.py` drops an endpoint with no pin. Paste 48 and 49 in.
+
+---
+
+## Collections — the CDD collection of every internal compound (2026-12-08, `DATA._collection_map`)
+
+Internal reports now carry a `Collections` column: the CDD Vault collection names of the compound,
+joined by `;` (one compound can be in several; NaN = the vault walk puts it in none). The format
+matches the CDD web export and MS_ML, so `.str.split(';')` works the same way in both repos.
+
+**Where it travels.** `df_internal_exp_all` (last column) -> `df_all` (last column, internal rows only;
+a public compound is in no CDD collection, so it is NaN). It STOPS there: `_endpoint_dfs` and
+`_endpoint_ML` select their columns by name, so `ML_data`, the folds, the features and the deployed
+training set are untouched. `tests/test_collections.py` pins that boundary.
+
+**One vault walk, not 20.** CDD has no server-side collection filter, so `get_library.get_df` repeats a
+full walk once per collection — vault 7108 has 20 of them. `fn.cdd_vault_df` (ported from
+`MS_ML/python/functions.py`, 2026-11-19) walks `/vaults/{v}/molecules` ONCE and reads each molecule's
+`collections` list, which also returns the molecules that are in no collection. Measured: 21,063
+molecules in 2m23s.
+
+**Cache.** `COLLECTIONS_CSV: 'data/collections.csv'`, one row per compound, shared by all three configs.
+It is NOT dated (like `MF_features_all_path`, unlike the five RUN PATHS): a collection label is a lookup,
+not training data, so blending two run dates cannot corrupt a model. `--overwrite` re-walks the vault;
+otherwise the walk happens only when the file is absent. Because `data/` is gitignored, a fresh clone
+makes the walk once. The map is separate from `ADME_RAW_CSV` on purpose: a snapshot pulled BEFORE this
+change (20261019, 20261201) gains the column with no new protocol pull.
+
+**Coverage (2026-12-08).** 11 of the vault's 20 collections appear in the ADME data:
+AA, AJ, AK, AP, AS, AT, AU, BA, BP, BY, JA.
+
+| config | internal compounds | in a collection |
+|---|---|---|
+| `config.yaml` (20261019 pull) | 380 | 372 |
+| `config_chromlogd.yaml` / `config_epsa.yaml` (20261201 pull) | 721 | 710 |
+
+After `load_combine_dfs` on chromlogd+logd: `df_all` = 4,891 compounds, of which 691 internal (682 with
+a collection) and 4,200 public (0, as expected).
+
+**Verified:** 80 tests pass (74 + 6 new); all three configs load the key and share the one cache; the
+`pd.concat(axis=1)` join avoids the `PerformanceWarning` that a 407-column `frame.insert` raises.
+
+---
+
+## Notebook: the two parity cells merged into one (2026-12-08, `Bioavailability_preds.ipynb`)
+
+Section 1.2 held two parity cells, `0f94124e` ("all points and the confident ones") and `9436caf4`
+("the same parity in raw assay units"). chromlogD and ePSA both take `transform: identity`, so the
+back-transform is a no-op and the two drew the SAME points.
+
+**Measured on the real `augmented_cv` arm** (397 compounds, `20261201_chromlogd_rf/chromlogd.pkl`):
+max difference between the two plotted point sets = 0.0, same axis limits, same metrics
+(R² 0.639 / R²det 0.638 / RMSE 0.541). `ML_Reg.plot_parity_from_pred_df` maps an unknown transform
+name to the identity lambda, so `transform='identity'` and `transform=None` agree by construction.
+
+They were NOT interchangeable, though: the raw-units cell also passes `unit=` (the axis labels gain
+`[ChromLogD7.4]`) and `abline=cut` (the triage cross, 3 axis lines against 1). It is the superset, so
+`0f94124e` went and `9436caf4` stayed, with `SEL_CONF` / `SEL_CTF` moved into it — those two constants
+lived only in the deleted cell. `057e187d` (ePSA ridge) defines its own copy, so it is unaffected.
+
+CAUTION: the cell keeps `transform=ep['transform']` rather than dropping it. On an identity endpoint
+that costs one duplicate metrics line in the printout, but the cell stays correct if the notebook is
+pointed at a log10 endpoint.
+
+---
+
+## ★★ RESULT — leave-one-COLLECTION-out is far harder than random CV (2026-12-08, chromlogD)
+
+A new arm holds out a whole CDD collection instead of a random fold, so the test block is a chemically
+separate programme. Built on the `Collections` column added the same day. Three groups, exact
+`Collections` values: `['AJ']`, `['AP','AP;AA']`, `['BA','BP']`. 3 compounds carry no collection and
+stay in TRAIN in every split. Public rows (4,199 TDC Lipophilicity) stay in TRAIN for the augmented arm,
+exactly like `fold_ids_aug`.
+
+Code: `fn.collection_folds` + `fn.fold_metrics_table`; notebook cells `14a119e0` (6 RF fits),
+`967db55d` (confidences + table), `825a4676` (the 3x2 panel). `tests/test_collections.py`, 13 tests.
+
+| held out | arm | n_train | n_test | test_std | RMSE | R2 | **R2det** | rho |
+|---|---|---|---|---|---|---|---|---|
+| AJ | augmented | 4333 | 263 | 0.782 | 0.547 | 0.563 | **0.509** | 0.735 |
+| AP+AP;AA | augmented | 4475 | 121 | 0.849 | 0.903 | 0.118 | **-0.140** | 0.407 |
+| BA+BP | augmented | 4586 | 10 | 0.905 | 0.596 | 0.524 | **0.518** | 0.636 |
+| AJ | internal | 134 | 263 | 0.782 | 0.700 | 0.231 | **0.195** | 0.357 |
+| AP+AP;AA | internal | 276 | 121 | 0.849 | 0.872 | 0.015 | **-0.063** | 0.182 |
+| BA+BP | internal | 387 | 10 | 0.905 | 0.678 | 0.520 | **0.376** | 0.491 |
+
+Pooled over the three splits: augmented R2det **0.434**, internal-only **0.294**.
+
+**1. The random folds were flattered.** The random 5-fold `augmented_cv` gives R2det 0.638 on the same
+endpoint. Leave-one-collection-out gives 0.434 pooled — a drop of 0.20. Chemical neighbours sat on both
+sides of a random split. Quote the collection number when the question is "a NEW programme".
+
+**2. AP is out of domain.** R2det is NEGATIVE on both arms, so neither beats the AP block's own mean.
+Spearman stays 0.41, so the ranking partly survives and the calibration does not. Augmentation does not
+rescue it (-0.140 augmented against -0.063 internal-only).
+
+**3. conf_dist detects it — the clearest applicability-domain evidence so far.** At the 0.5 cut on the
+augmented arm:
+
+| held out | confident | RMSE confident | RMSE not |
+|---|---|---|---|
+| AJ | 109 / 263 | 0.468 | 0.596 |
+| AP+AP;AA | **1 / 121** | 0.752 | 0.904 |
+| BA+BP | 8 / 10 | 0.629 | 0.438 |
+
+One AP compound of 121 clears the cut. The confidence declines the block it cannot predict, instead of
+reporting a number and being wrong. On AJ it also ranks correctly within the block. BA+BP inverts, on
+10 compounds, which carries no weight.
+
+CAUTION: the AJ internal-only row trains on 134 compounds, because holding out AJ removes two thirds of
+the internal set. Part of that 0.509 vs 0.195 gap is train size, not augmentation quality.
+
+CAUTION: BA+BP holds out 10 compounds. Report it with its n; do not quote its R2det alone.
+
+**Verified:** the three cells reproduce every digit above from a clean namespace, and the panel builds
+its 6 axes. 87 tests pass.
+
+---
+
+## ★★ RESULT — ePSA leave-one-COLLECTION-out: ridge wins again, and 0.921 does NOT transfer (2026-12-08)
+
+The same arm as chromlogD, on ePSA. ePSA has NO public rows, so "augmented against internal" is not a
+choice here; the meaningful pair is the ePSA decision axis, **ridge value against RF value**, with
+conf_dist built from the RF `uq_std` plus `d_train` and calibrated on each model's own residuals.
+Same three groups, same 397 compounds and the same collection mix as chromlogD. Notebook cells
+`69e507cb` (run + table) and `b9f3c320` (the 3x2 panel).
+
+| held out | model | n_train | n_test | test_std | RMSE | R2 | **R2det** | rho |
+|---|---|---|---|---|---|---|---|---|
+| AJ | **ridge** | 134 | 263 | 14.14 | 13.63 | 0.391 | **0.067** | 0.742 |
+| AP+AP;AA | **ridge** | 276 | 121 | 8.37 | 6.40 | 0.523 | **0.410** | 0.572 |
+| BA+BP | **ridge** | 387 | 10 | 20.67 | 14.25 | 0.920 | **0.472** | 0.879 |
+| AJ | rf | 134 | 263 | 14.14 | 15.20 | 0.260 | **-0.160** | 0.626 |
+| AP+AP;AA | rf | 276 | 121 | 8.37 | 13.15 | 0.179 | **-1.490** | 0.360 |
+| BA+BP | rf | 387 | 10 | 20.67 | 13.09 | 0.793 | **0.555** | 0.818 |
+
+Pooled over the three splits (n=394; the 3 compounds with no collection are never tested): ridge R2det
+**0.772**, rf **0.660**.
+
+**1. The published 0.921 does NOT transfer to a new programme.** Random 5-fold ridge `internal_cv` gives
+R2det 0.921 / RMSE 7.098 (cell `165d2880` reproduced all four of its arms to the digit in this run).
+Holding out AJ gives **0.067**. AJ is 263 of 397 compounds, so a random fold always left AJ neighbours
+in TRAIN. Quote the collection number when the question is "a NEW series".
+
+**2. Ridge beats the RF on every split that has enough points**, and by a wide margin: 0.067 vs -0.160
+on AJ, 0.410 vs **-1.490** on AP. This independently confirms the 2026-12-01 decision to ship ridge for
+the ePSA value. The RF does not extrapolate off its training collections; the linear model does.
+
+**3. The ranking survives where the calibration does not.** AJ: rho 0.742 with R2det 0.067. The model
+still orders AJ correctly, it just puts the values on the wrong scale.
+
+**4. conf_dist declines the whole AJ block — 0 of 263 clear the 0.5 cut**, for BOTH models. It is
+confident on AP (120 of 121), and there it is right for ridge (RMSE 6.33 confident against 12.15 not)
+and WRONG for the RF (confident, yet R2det -1.490). So the confidence correctly marks the far block,
+but it cannot rescue a value model that fails inside its own domain.
+
+CAUTION: the AJ hold-out trains on 134 compounds. It is a small-training-set test as much as an
+out-of-domain one; do not read 0.067 as pure extrapolation failure.
+
+CAUTION: pooled 0.772 against AJ's 0.067 is not a contradiction. Pooled R2det measures against the
+spread of the whole internal set (sd 25.23, which includes the between-collection differences); AJ's
+measures against AJ's own spread (sd 14.14). The model captures which collection a compound is in,
+better than where it sits inside that collection.
+
+CAUTION: BA+BP holds out 10 compounds. Report it with its n.
+
+**UPDATE 2026-12-08 — BA+BP dropped, and the pooled column is now IN the figure.** `69e507cb` keeps
+only `[['AJ'], ['AP', 'AP;AA']]`; the 10-compound group is commented out. Panel `b9f3c320` now builds
+its third column from every held-out point pooled, and each column title carries `sd(y)`. This turns
+the CAUTION above into a picture: the predictions in column 3 are the SAME points as columns 1 and 2,
+so the error does not change, only the denominator does.
+
+| ridge column | n | sd(y) | RMSE | R2 | **R2det** |
+|---|---|---|---|---|---|
+| held out AJ | 263 | 14.14 | 13.63 | 0.391 | **0.067** |
+| held out AP+AP;AA | 121 | 8.37 | 6.40 | 0.523 | **0.410** |
+| both pooled | 384 | 25.07 | 11.84 | 0.844 | **0.776** |
+
+The pooled RMSE 11.84 is exactly the n-weighted quadratic mean of 13.63 and 6.40 — proof that pooling
+adds no accuracy. R2det moves 0.067 -> 0.776 because sd(y) moves 14.14 -> 25.02. The pooled number
+answers "where on the ePSA scale does this compound sit"; the per-group number answers "rank these
+compounds inside one series". Both are true. Quote the one that matches the question.
+
+CAUTION: narrow spread is only HALF of AJ's loss. The other half is a constant offset. Fit statistics
+of the held-out AJ block, ridge: mean(real) 84.86, mean(pred) **92.87**, so the model reads AJ **+8.01
+A^2 too high**, and the within-AJ slope is only **0.36**. Remove the offset alone and AJ's R2det moves
+0.067 -> **0.389**, level with AP's 0.410. So the two causes are about equal in size:
+
+| cause | effect on AJ R2det |
+|---|---|
+| +8.01 A^2 offset (numerator) | 0.067 -> 0.389 |
+| narrow sd(y), 14.14 against 25.07 (denominator) | 0.389 -> 0.776 pooled |
+
+The offset has a plain cause: trained without AJ, the model sees mostly AP-like compounds (mean ePSA
+131.5 against AJ's 84.9), so it pulls every AJ prediction up toward the training mean. This is
+regression to the training mean, the standard out-of-domain failure, not noise. A single-constant
+recentring on ~20 measured AJ compounds would recover most of it.
+
+**Verified:** both cells ran headless twice, same numbers; the panel builds its 6 axes, and the
+confidence panel labels the empty confident half 'no points' rather than failing. The 2-group rerun
+(2026-12-08) reproduced every AJ and AP number to the digit and built the new 2x3 panel.
+
+---
+
+## ★★ RESULT — chromlogD: a programme's OWN compounds beat 263 foreign ones + 4,199 public (2026-12-08)
+
+The complement of the leave-one-collection-out arm: a random 5-fold CV INSIDE each collection. Train =
+4/5 of that collection + the 4,199 public rows; the other collections are excluded entirely. Folds are
+InChIKey-grouped by `DATA._grouped_folds`, the same twin rule as every other CV here. Notebook cells
+`6bf43068` (run + table) and `2c93a494` (the 3x1 parity row). Results live in their own `wres` store, so
+re-running the hold-out cell cannot clear them.
+
+| collection | n_train | n_test | test_std | RMSE | R2 | **R2det** | rho |
+|---|---|---|---|---|---|---|---|
+| AJ | 4409 | 263 | 0.782 | 0.471 | 0.637 | **0.636** | 0.778 |
+| AP+AP;AA | 4295 | 121 | 0.849 | 0.660 | 0.401 | **0.391** | 0.582 |
+| BA+BP | 4207 | 10 | 0.905 | 0.612 | 0.496 | **0.492** | 0.624 |
+
+**Held out against trained inside, same compounds scored both times:**
+
+| collection | held out R2det | inside R2det | gain |
+|---|---|---|---|
+| AJ | 0.509 | 0.636 | +0.127 |
+| AP+AP;AA | **-0.140** | **0.391** | **+0.531** |
+| BA+BP | 0.518 | 0.492 | -0.026 |
+
+**★ AP is the decisive case, and it settles what the hold-out could not.** Held out, AP scored worse
+than its own mean. Trained on itself it reaches 0.391. So AP is NOT intrinsically unpredictable — it is
+chemically distinct. Note the train sizes: AP's own fold adds only ~96 AP compounds to the 4,199 public
+rows, and those ~96 are worth more than the 263 AJ compounds the hold-out arm had instead. **Roughly a
+hundred same-series compounds beat three hundred foreign ones plus four thousand public.**
+
+**AJ gains little (+0.13)** because it is two thirds of the internal set and sits closer to the public
+lipophilicity block; the hold-out arm already had enough neighbours. Its inside score 0.636 is also
+within noise of the whole-set random `augmented_cv` (0.638), which AJ dominates by size.
+
+CAUTION: BA+BP splits 10 compounds five ways, so each fold trains on 8 of its own plus the public block.
+Its -0.026 is noise, and both of its numbers are really "the public model". Do not read a conclusion
+from that row.
+
+**Practical reading.** For a NEW series with no data, expect the leave-one-collection-out number
+(pooled 0.434), not the random-CV 0.638. Once ~100 compounds of that series are measured, expect the
+inside number. The first hundred compounds of a programme buy more accuracy than any amount of
+public augmentation.
+
+**Verified:** 21 RF fits headless; the hold-out table reproduced to the digit alongside, and the row
+panel built its 3 axes.
+
+---
+
+## Notebook: a switch cell at the top of EACH section (2026-12-08, cell `c4d81f6a`)
+
+`Bioavailability_preds.ipynb` runs two configs. Section 1 is `config/config_chromlogd.yaml`
+(`ADME_ENDPOINTS` = chromlogd, logd); section 2 is `config/config_epsa.yaml` (`ADME_ENDPOINTS` = epsa).
+Cell `4e5a772d` rebinds `params` / `output` / `data` / `K` on the way INTO section 2, but nothing
+rebound them on the way back. So re-running section 1 after section 2 raised:
+
+```
+KeyError: 'chromlogd'    # ADME_build_ML.py _endpoint_dfs: ep = params.ADME_ENDPOINTS[endpoint]
+```
+
+The only cure was cells `6de39ab1` + `8742a453`, and `8742a453` carries `OVERWRITE = True`, a full CDD
+re-pull of every protocol.
+
+**Fix: cell `c4d81f6a`, inserted between the `## 1.1` header and `8c5531c4`.** It mirrors `4e5a772d`
+for chromlogD and uses `overwrite=False`, so it reads the cached CDD csv and the arm pickle
+(`output/results/20261201_chromlogd_rf/chromlogd.pkl`) — no vault walk, no refit. It stops at
+`build_MF_features`; `919a1106` keeps `build_ML_data_RF` and the splits, so nothing is duplicated.
+
+**Convention from now on: every config section starts with its own switch cell.** A section must not
+depend on which section ran last.
+
+CAUTION: a traceback raised under `%autoreload 2` shows the CURRENT source at the OLD line numbers.
+The reported trace pointed at chemprop lines in `assess_all_endpoints` that never ran. Trust the
+exception type and message, not the quoted lines.
+
+**Verified:** from live epsa state the old order reproduces `KeyError: 'chromlogd'`; `c4d81f6a` then
+returns `ADME_ENDPOINTS` to `['chromlogd', 'logd']`, and `8c5531c4` + `919a1106` recover all 6 arms.
+
+---
+
+## Config: ONE run stamp, `DATE` (2026-12-08, `PARAMS.load_params` + `_fill_date`)
+
+The RUN PATHS block repeated the run date in 4 strings of `config.yaml` and 3 of each endpoint config.
+Its own header said "CHANGE THESE FIVE TOGETHER", because a mixed set silently blends two runs — the
+worst case is chemprop scored on the PREVIOUS run's RF folds.
+
+**Now there is one key.** Each dated path spells its date `{DATE}`, and `PARAMS.load_params` fills it
+from the config's own `DATE`:
+
+```yaml
+DATE: '20261207'                           # THE ONE STAMP. Change this line only.
+ADME_RAW_CSV: 'data/{DATE}_all_adme.csv'
+METRICS_PKL_RF_DIR: 'output/results/{DATE}_metrics_rf'
+METRICS_PKL_CP_DIR: 'output/results/{DATE}_metrics_cp'
+CHEMPROP_OUTPUT_DIR: &cp_output_dir 'output/predictions_runs_chemprop_transfer_{DATE}'
+```
+
+`_fill_date` walks the parsed config and replaces `{DATE}` in every string, at any depth. The walk
+matters: `CHEMPROP_TRANSFER.output_dir` is a YAML ALIAS of `CHEMPROP_OUTPUT_DIR`, and a top-level-only
+pass would leave the alias holding the raw token. `load_params` asserts that a config using `{DATE}`
+defines `DATE`, so a forgotten key fails loudly instead of writing `data/_all_adme.csv`.
+
+Stamps on 2026-12-08: `config.yaml` **20261207**, `config_chromlogd.yaml` and `config_epsa.yaml`
+**20261201**. Every resolved path is byte-identical to the literal it replaced.
+
+NOT templated, on purpose: `CHEMPROP_PRETRAIN_DIR` (shared across runs), `MF_features_all_path` (keyed
+by its own `date` argument; public SMILES never change), `COLLECTIONS_CSV` (one vault-wide map), and
+the endpoint configs' `CHEMPROP_OUTPUT_DIR`, which is keyed by endpoint name, not by date.
+
+CAUTION: `webapp/app.py` reads the config with a plain `yaml.safe_load`, so it sees `{DATE}` unfilled.
+It is safe today because it reads only `chemprop_bin` out of `CHEMPROP_TRANSFER`. Do not give the
+webapp a dated path without filling the token there too.
+
+**CLI override: `--run_date 20261207`.** `load_params(run_date=...)` replaces `DATE` before the fill,
+so one run can use another stamp without a commit to the config. The log line names the stamp that
+served: `> loaded 24 params from config/config.yaml (DATE=20261207)`. Passing `--run_date` to a config
+that has no `{DATE}` raises, so the flag can never look applied while doing nothing.
+
+**Verified:** all three configs resolve to the previous literal values, alias included; `--run_date`
+moves every dated path and leaves the file on disk unchanged. `tests/test_config_date.py` adds 11
+tests (nested dicts, lists, YAML aliases, an unquoted integer date, the missing-key assert, the
+override, the override against a literal-date config, and both live-config invariants).
+Suite 87 -> 98, all pass.
+
+---
+
+## ★ config.yaml now holds ALL 11 endpoints — one command updates everything (2026-12-08)
+
+chromlogD and ePSA lived only in `config_chromlogd.yaml` / `config_epsa.yaml`, so a full refresh took
+three commands and three CDD pulls. They are now merged into `config/config.yaml`, which the webapp
+reads. ONE command deploys every endpoint.
+
+Added, per endpoint, in every block that `--deploy_*` and the webapp read:
+
+| block | chromlogd | epsa |
+|---|---|---|
+| `ADME_ENDPOINTS` | `chromlogd_Chromatographic LogDpH 7.4`, identity, ChromLogD7.4 | `epsa_EPSA Result`, identity, ePSA A^2 |
+| `ENDPOINT_PUBLIC_FILES` | `[public_logd.parquet]` | `[]` |
+| `BEST_PUBLIC` | `['TDC:Lipophilicity_AstraZeneca']` | `[]` |
+| `BEST_CHEMPROP_GROUPINGS` | `lipophilicity` (new grouping `[chromlogd, logd]`) | **absent on purpose** |
+| `MLTRAIL_IDS.rf` | **48** | **49** |
+| `MLTRAIL_IDS.chemprop` | `null` | `null` |
+| `webapp.value_model` | `rf` | `rf` |
+| `webapp.cutoffs` | `{value: 3, favorable: '<'}` PLACEHOLDER | `{value: 100, favorable: '<'}` PLACEHOLDER |
+
+Both readouts come from the SAME CDD pull (protocols 138435 and 138427), verified against the header
+of `data/20261201_all_adme.csv`: 406 columns, both present. So no extra pull is needed.
+
+**CODE CHANGE — the chemprop loops now SKIP an endpoint with no grouping.** `build_ML_data_CP` reads
+`params.BEST_CHEMPROP_GROUPINGS[k]`, which raised `KeyError` for epsa. `assess_all_endpoints_cp` and
+`deploy_all_endpoints_cp` now filter the loop and print
+`> chemprop: skipping ['epsa'] — no BEST_CHEMPROP_GROUPINGS entry, so no public pretrain pool`.
+Without this, one `--deploy_CP_all_endpoints` over 11 endpoints could not finish. ePSA has no public
+rows at all, so there is nothing to pretrain stage 1 on; this is a definition, not a gap to fill.
+
+`tests/test_build_ml_data_cp.py` kept the old invariant
+`set(BEST_CHEMPROP_GROUPINGS) == set(ADME_ENDPOINTS)`. It is now `<=`, plus a second assert that an
+endpoint is absent ONLY when its `ENDPOINT_PUBLIC_FILES` entry is `[]` — so a careless deletion still
+fails the suite.
+
+CAUTION: the endpoint configs still exist, and the notebook's section switch cells still use them.
+Do NOT deploy from `config.yaml` AND `config_chromlogd.yaml` in one session: both append to id 48, so
+the vault would gain two versions of the same model. Pick one config per deploy.
+
+CAUTION: a `--deploy_CP_all_endpoints` from this config now also builds `adme_chromlogd_cp`, a NEW
+vault entry whose id must be pinned back. The chromlogd chemprop arm has never been measured against
+RF, and `value_model` says `rf`, so the webapp ignores it. Pass `--endpoints` to leave it out.
+
+**Verified:** all 11 endpoints resolve complete across `ENDPOINT_PUBLIC_FILES`, `BEST_PUBLIC`,
+`cutoffs`, `value_model` and `MLTRAIL_IDS.rf`; every named grouping exists; `endpoint_order` covers
+all 11; `--check_mltrail_ids` exits OK against the live vault, so pins 48 and 49 carry
+`adme_chromlogd_h237` and `adme_epsa_h237`. Suite 98, all pass.

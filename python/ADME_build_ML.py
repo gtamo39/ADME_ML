@@ -53,33 +53,55 @@ _TF = {
 }
 
 
+def _fill_date(obj, stamp):
+    """Replace every '{DATE}' of a parsed config with the config's own DATE, so ONE stamp drives every dated path."""
+    if isinstance(obj, str):
+        return obj.replace('{DATE}', stamp)
+    if isinstance(obj, dict):
+        return {k: _fill_date(v, stamp) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_fill_date(v, stamp) for v in obj]
+    return obj
+
+
 class PARAMS():
     def __init__(self, config_path):
         self.config_path = config_path
 
-    def load_params(self):
+    def load_params(self, run_date=None):
         """
         -Read the YAML config and expose every key as an attribute (e.g. params.ADME_ENDPOINTS).
+        -Fill '{DATE}' in every config string from the config's own DATE key, so one stamp drives
+         ADME_RAW_CSV, METRICS_PKL_RF_DIR, METRICS_PKL_CP_DIR and CHEMPROP_OUTPUT_DIR together.
+         `run_date` (CLI --run_date) overrides DATE for this run and leaves the config file alone.
         -Bind the CDD Vault paths (config override wins over the ~/CDD_Vault_API defaults).
+        param str run_date: stamp to use instead of the config DATE, e.g. '20261207'
         return self:
         """
-        # every YAML key as an attribute
+        # every YAML key as an attribute, with {DATE} filled from DATE or from --run_date
         with open(self.config_path) as f:
-            self.__dict__.update(yaml.safe_load(f))
+            cfg = yaml.safe_load(f)
+        if run_date:
+            assert '{DATE}' in str(cfg), f'--run_date given, but {self.config_path} has no {{DATE}} to fill'
+            cfg['DATE'] = run_date
+        assert 'DATE' in cfg or '{DATE}' not in str(cfg), f'{self.config_path} uses {{DATE}} but has no DATE key'
+        self.__dict__.update(_fill_date(cfg, str(cfg.get('DATE', ''))))
 
         # defaults for the keys a config may leave out
         self.CDD_CONFIG = getattr(self, 'CDD_CONFIG', os.path.expanduser('~/CDD_Vault_API/config/config.yaml'))
         self.CDD_TOKEN  = getattr(self, 'CDD_TOKEN',  os.path.expanduser('~/.cdd_token'))
         self.ADME_RAW_CSV = getattr(self, 'ADME_RAW_CSV', 'data/20260707_all_adme.csv')
+        self.COLLECTIONS_CSV = getattr(self, 'COLLECTIONS_CSV', 'data/collections.csv')
         self.ADME_CACHE = getattr(self, 'ADME_CACHE', 'autoresearch/predict_adme')
 
-        print(f'> loaded {len(self.__dict__) - 1} params from {self.config_path}')
+        stamp = f' (DATE={self.DATE})' if getattr(self, 'DATE', None) else ''
+        print(f'> loaded {len(self.__dict__) - 1} params from {self.config_path}{stamp}')
         return self
 
 
 class DATA():
     def __init__(self):
-        self.df_internal_exp_all = None   #_> df=cols:[molecule,name,smiles,caco2_run_date,...]  # raw CDD pull
+        self.df_internal_exp_all = None   #_> df=cols:[molecule,name,smiles,caco2_run_date,...,Collections]  # raw CDD pull
         self.dfs = {}                     #_> dict{df}={solubility:df=cols:[compound,smiles,label,source,origin,raw],...}
         self.MF_features = {}             #_> dict{df}={all:df=cols:[compound,F0,F1,...,DS_qed]}
         self.ML_data = {}                 #_> dict{df}={solubility:df=cols:[compound,F0,...,smiles,label,source,origin],...}
@@ -99,7 +121,11 @@ class DATA():
         """
         -Load the internal experimental ADME protocol data (name + smiles + every endpoint column). With
          overwrite, pull the latest from CDD Vault and cache to params.ADME_RAW_CSV; otherwise read the cache.
-        param class params: PARAMS instance (CDD_CONFIG, CDD_TOKEN, ADME_RAW_CSV)
+        -Add the Collections column: the CDD collection names of the compound, joined by ';' (one compound
+         can be in several collections; NaN = the vault walk puts it in none). It comes from its own cache,
+         params.COLLECTIONS_CSV, so an ADME_RAW_CSV pulled before 2026-12-08 also gets it, with no new
+         protocol pull.
+        param class params: PARAMS instance (CDD_CONFIG, CDD_TOKEN, ADME_RAW_CSV, COLLECTIONS_CSV)
         param bool overwrite: re-pull from CDD Vault instead of reading the cached csv
         return None:
         """
@@ -113,16 +139,37 @@ class DATA():
         else:
             self.df_internal_exp_all = pd.read_csv(params.ADME_RAW_CSV)
 
-        print(f'> df_internal_exp_all: {self.df_internal_exp_all.shape[0]} compounds x {self.df_internal_exp_all.shape[1]} columns')
+        # which CDD collections each compound belongs to; concat, not insert, because the pull has ~400 columns
+        collections = self.df_internal_exp_all['name'].map(self._collection_map(params, overwrite))   #_> series=str
+        self.df_internal_exp_all = pd.concat([self.df_internal_exp_all, collections.rename('Collections')], axis=1)
+
+        n_col = int(self.df_internal_exp_all['Collections'].notna().sum())
+        print(f'> df_internal_exp_all: {self.df_internal_exp_all.shape[0]} compounds x '
+              f'{self.df_internal_exp_all.shape[1]} columns ({n_col} in a collection)')
+
+    def _collection_map(self, params, overwrite=False):
+        """Compound name -> its CDD collection names joined by ';'. ONE vault walk, cached to COLLECTIONS_CSV.
+
+        The walk covers EVERY collection of the vault, so a new collection needs no config change. It is
+        re-pulled with overwrite, and on the first run of a config whose cache file does not exist yet.
+        """
+        if overwrite or not os.path.exists(params.COLLECTIONS_CSV):
+            lib = fn.cdd_vault_df(['name', 'collection'], vault=load_config(params.CDD_CONFIG)['vault'],
+                                  token_file=params.CDD_TOKEN)   #_> df=cols:[name,collection]
+            lib.drop_duplicates('name').to_csv(params.COLLECTIONS_CSV, index=False)
+            print(f'> collections: {lib["name"].nunique()} vault compounds -> {params.COLLECTIONS_CSV}')
+
+        return pd.read_csv(params.COLLECTIONS_CSV).set_index('name')['collection']   #_> series=str
 
     def load_combine_dfs(self, params):
         """
         -Build every endpoint's augmented dataset (self.dfs[ep], via each get_<ep>_data) and combine them into
          one WIDE frame self.df_all: one row per compound, one column per endpoint holding its label (modelling
-         space; NaN where the compound has no measurement for that endpoint), plus smiles/source/origin. Public
-         compound ids are consistent across endpoints, so a molecule measured for several endpoints is one row.
+         space; NaN where the compound has no measurement for that endpoint), plus smiles/source/origin and
+         the Collections of the internal rows. Public compound ids are consistent across endpoints, so a
+         molecule measured for several endpoints is one row.
         param class params: PARAMS instance (ADME_ENDPOINTS, ADME_CACHE, ENDPOINT_PUBLIC_FILES)
-        return None: (self.df_all — compound, smiles, <endpoint labels...>, source, origin)
+        return None: (self.df_all — compound, smiles, <endpoint labels...>, source, origin, Collections)
         """
         eps = list(params.ADME_ENDPOINTS)   #_> list[str]=[solubility,logd,hlm,...]
 
@@ -134,7 +181,11 @@ class DATA():
         # long -> wide: one label column per endpoint, the first non-null per compound
         frames = [self.dfs[ep][['compound', 'smiles', 'source', 'origin', 'label']].rename(columns={'label': ep}) for ep in eps]
         df = pd.concat(frames, ignore_index=True).groupby('compound', as_index=False).first()
-        self.df_all = df[['compound', 'smiles'] + eps + ['source', 'origin']]   #_> df=cols:[compound,smiles,solubility,...,ppb,source,origin]
+        df = df[['compound', 'smiles'] + eps + ['source', 'origin']]
+
+        # the CDD collections ride along on the internal rows; a public compound is in none
+        collections = self.df_internal_exp_all.set_index('name')['Collections']   #_> series=str
+        self.df_all = df.assign(Collections=df['compound'].map(collections))   #_> df=cols:[compound,smiles,solubility,...,ppb,source,origin,Collections]
 
         n_meas = int(self.df_all[eps].notna().any(axis=1).sum())
         print(f"> df_all: {self.df_all.shape[0]} compounds x {self.df_all.shape[1]} cols ({len(eps)} endpoints; {n_meas} with >=1 label)")
@@ -780,7 +831,10 @@ class OUTPUT():
         param int seed: fold seed, used only for an endpoint whose RF pickle is absent
         return dict: self.metrics_results_cp (endpoint -> arm results)
         """
-        eps = endpoints or list(params.ADME_ENDPOINTS)
+        eps = [k for k in (endpoints or list(params.ADME_ENDPOINTS)) if k in params.BEST_CHEMPROP_GROUPINGS]
+        skipped = [k for k in (endpoints or list(params.ADME_ENDPOINTS)) if k not in params.BEST_CHEMPROP_GROUPINGS]
+        if skipped:
+            print(f'> chemprop: skipping {skipped} — no BEST_CHEMPROP_GROUPINGS entry, so no public pretrain pool')
 
         for k in eps:
             # pretrain / finetune pools and RF's folds
@@ -1094,7 +1148,12 @@ class OUTPUT():
         registry = None if dry_run else self.open_vault(params)
         summaries = []
 
-        for k in (endpoints or list(params.ADME_ENDPOINTS)):
+        eps = [k for k in (endpoints or list(params.ADME_ENDPOINTS)) if k in params.BEST_CHEMPROP_GROUPINGS]
+        skipped = [k for k in (endpoints or list(params.ADME_ENDPOINTS)) if k not in params.BEST_CHEMPROP_GROUPINGS]
+        if skipped:
+            print(f'> chemprop: skipping {skipped} — no BEST_CHEMPROP_GROUPINGS entry, so no public pretrain pool')
+
+        for k in eps:
             # pretrain / finetune pools of the endpoint's grouping
             data.build_ML_data_CP(params, k=k, leak=leak, n_splits=n_splits, seed=seed)
 
@@ -1167,11 +1226,13 @@ if __name__ == "__main__":
                     help="public-origin minimum-count filter (default: config PUBLIC_ORIGIN_MIN_N)")
     ap.add_argument('--check_mltrail_ids', action='store_true',
                     help="audit config MLTRAIL_IDS against the vault, then exit; loads no data")
+    ap.add_argument('--run_date', default=None,
+                    help="override the config DATE stamp for this run, e.g. 20261207; the file is not changed")
     args = ap.parse_args()
 
     ## params
     params = PARAMS(args.config)
-    params.load_params()
+    params.load_params(run_date=args.run_date)
 
     # audit the pinned ids, then stop before any data load
     if args.check_mltrail_ids:
