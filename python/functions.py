@@ -257,13 +257,15 @@ def plot_bar_summary_RF_all_endpoints(rf_dir, params, metric='r2', rf_results=No
 
 def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', clip0=True,
                                          nearshell_dir='output/results/20260831_ADME_nearshell',
-                                         cp_results=None, out_png=None, dpi=None, v=True):
+                                         cp_results=None, endpoints=None, bar_width=None,
+                                         out_png=None, dpi=None, v=True):
     """
     -Grouped bar summary over every endpoint: transfer (public->internal), internal CV and
      public-augmented CV. Each bar is the WINNER of RF vs chemprop (vs near-shell, augmented arm only),
      so the figure answers "how well can we predict this endpoint", not "how well does one model do".
      Values come from the per-endpoint pickles, so nothing is refitted. Endpoints run in the canonical
-     display order (ordered_endpoints), and one with no RF pickle is skipped and named.
+     display order (ordered_endpoints), and one with no RF pickle is skipped and named. `endpoints`
+     narrows the figure to a subset, and the figure then becomes narrower with it.
     param str rf_dir: params.METRICS_PKL_RF_DIR — holds <endpoint>.pkl with the 6 RF arms
     param str cp_dir: params.METRICS_PKL_CP_DIR — holds <endpoint>.pkl with the 3 chemprop arms
     param class params: PARAMS instance (ADME_ENDPOINTS, webapp.endpoint_order, SERAC_C)
@@ -271,6 +273,9 @@ def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', cl
     param bool clip0: floor negative r2det bars at 0 for readability; labels keep the TRUE value
     param str nearshell_dir: directory of nested_rf_<endpoint>.json; None or absent -> arm skipped
     param dict cp_results: in-memory chemprop results (output.metrics_results_cp) preferred over cp_dir
+    param list endpoints: draw only these keys, e.g. ['chromlogd']; None draws every config endpoint
+    param float bar_width: drawn width of one bar. The three bars of an endpoint sit 0.27 apart, so
+        None (=0.27) makes them touch, and a smaller value such as 0.20 opens a gap between them
     param str out_png: PNG path; default output/figures/bar_summary_RF_CP_<metric>.png
     param int dpi: resolution AND the save switch — None writes NO file, the figure is only shown
     param bool v: print the per-endpoint winner table
@@ -283,10 +288,13 @@ def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', cl
     ns_key = {'r2': 'honest_r2', 'r2det': 'honest_r2det'}[metric]
 
     # RF is the only mandatory source: an endpoint without its pickle has no bar to draw
-    rf, missing = _load_metrics_pkls(rf_dir, ordered_endpoints(params))
+    want = [ep for ep in ordered_endpoints(params) if endpoints is None or ep in endpoints]
+    assert want, f'none of {endpoints} is a config endpoint: {ordered_endpoints(params)}'
+    rf, missing = _load_metrics_pkls(rf_dir, want)
     if missing and v:
         print(f'! no RF pickle in {rf_dir} for {missing} — excluded from the figure')
-    eps = [ep for ep in ordered_endpoints(params) if ep in rf]
+    eps = [ep for ep in want if ep in rf]
+    assert eps, f'no RF pickle in {rf_dir} for any of {want} — nothing to draw'
     # chemprop: the in-memory store wins, the pickle is the restart fallback, absent is fine
     cp, _ = _load_metrics_pkls(cp_dir, eps, cp_results)
     # near-shell scores only the augmented arm, and only where its json exists
@@ -323,12 +331,16 @@ def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', cl
     clip = (metric == 'r2det') and clip0
     C = params.SERAC_C
     colors = [C['paper'], C['ember'], C['azure']]
-    x = np.arange(len(eps)); w = 0.27
-    fig, ax = plt.subplots(figsize=(13.5, 5.6))
+    x = np.arange(len(eps)); w = 0.27                    # 0.27 is the SLOT, bar_width is what is drawn
+    bw = w if bar_width is None else float(bar_width)
+    assert 0 < bw <= w, f'bar_width must be >0 and <={w}; {bar_width} would overlap the next bar'
+    # a subset gets a narrower frame; the full figure keeps its 13.5 inch width
+    width = 13.5 if endpoints is None else max(7.0, min(13.5, 1.2 * len(eps) + 0.3))
+    fig, ax = plt.subplots(figsize=(width, 5.6))
     for i, (arm, label) in enumerate(_BAR_ARMS.items()):
         true = df[arm].to_numpy(float)
         drawn = np.clip(true, 0.0, None) if clip else true
-        bars = ax.bar(x + (i - 1) * w, drawn, w, label=label, color=colors[i], edgecolor='#333', lw=.6)
+        bars = ax.bar(x + (i - 1) * w, drawn, bw, label=label, color=colors[i], edgecolor='#333', lw=.6)
         ax.bar_label(bars, labels=[(f'↓{t:.2f}' if (clip and t < 0) else f'{t:.2f}') for t in true],
                      fontsize=7.5, padding=1.5)
     # limits from the drawn values; squared Pearson keeps the fixed 0-1.12 frame
@@ -344,6 +356,8 @@ def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', cl
     # per-endpoint internal test size across the top
     for xi, n in zip(x, df['n']):
         ax.annotate(f'n={int(n)}', (xi, ny), ha='center', fontsize=8, color='grey')
+    if endpoints:
+        ax.set_xlim(-0.83, len(eps) - 1 + 0.83)          # fixed frame, so bar_width sets the drawn size
     ax.set_xticks(x); ax.set_xticklabels(eps, rotation=12)
     ax.set_ylabel(_METRIC_LABEL[metric] + (' — floored at 0' if clip else '')); ax.set_ylim(lo, hi)
     ax.grid(axis='y', alpha=.25); ax.set_axisbelow(True)
@@ -354,7 +368,8 @@ def plot_bar_summary_RF_CP_all_endpoints(rf_dir, cp_dir, params, metric='r2', cl
     ax.set_title(f'ADME endpoint prediction — {_METRIC_SHORT[metric]} by arm (internal target)',
                  pad=34, fontsize=12)
     fig.tight_layout()
-    _save_fig(fig, out_png, dpi, f'bar_summary_RF_CP_{metric}.png', v)
+    name = f"bar_summary_RF_CP_{metric}{'_' + '_'.join(eps) if endpoints else ''}.png"
+    _save_fig(fig, out_png, dpi, name, v)
     if v:
         show = df.copy()
         for arm in _BAR_ARMS:
@@ -644,7 +659,8 @@ def parity_group_label(pred_df, tag):
             f'R² {r2:.2f}   R²det {r2det:.2f}   sd(y) {y.std(ddof=1):.2f}')
 
 
-def plot_confidence_panel(ax, conf, resid, split, colors, title='', xlabel='RF confidence', ylabel='|residual|'):
+def plot_confidence_panel(ax, conf, resid, split, colors, title='', xlabel='RF confidence',
+                          ylabel='|residual|', point_colors=None):
     """
     -One confidence panel: |residual| against the confidence, the binned mean |residual| (5 bins over
      0-1), a dashed line at `split`, and the RMSE + n of each half in the two top corners. A working
@@ -657,6 +673,9 @@ def plot_confidence_panel(ax, conf, resid, split, colors, title='', xlabel='RF c
     param float split: the confidence cut (config webapp.confidence_split)
     param dict colors: params.SERAC_C (azure points, ember trend line)
     param str title: text before the rho in the title
+    param tuple point_colors: (below split, at or above split) point colour, each a SERAC_C key or a
+        hex. None draws every point azure. Given, the binned trend line turns neutral dark, so it
+        still reads over both halves
     return tuple: (rho, pval)
     """
     from scipy import stats
@@ -665,10 +684,16 @@ def plot_confidence_panel(ax, conf, resid, split, colors, title='', xlabel='RF c
     absr = resid.abs()
     rho, pval = stats.spearmanr(conf, absr) if len(conf) > 2 else (np.nan, np.nan)
 
-    # points and the binned mean |residual|
-    ax.scatter(conf, absr, s=16, alpha=.55, lw=.4, color=colors['azure'], edgecolor='white')
+    # points in one colour, or one colour per side of the split
+    halves = ([(slice(None), colors['azure'])] if point_colors is None
+              else [(conf < split, point_colors[0]), (conf >= split, point_colors[1])])
+    for half, c in halves:
+        ax.scatter(conf[half], absr[half], s=16, alpha=.55, lw=.4, color=colors.get(c, c), edgecolor='white')
+
+    # the binned mean |residual|, neutral when the points already carry two colours
     g = absr.groupby(pd.cut(conf, np.linspace(0, 1, 6)), observed=True).mean()
-    ax.plot([iv.mid for iv in g.index], g.values, '-o', ms=4, lw=1.6, color=colors['ember'])
+    ax.plot([iv.mid for iv in g.index], g.values, '-o', ms=4, lw=1.6,
+            color='#333' if point_colors else colors['ember'])
 
     # split line, RMSE and n of each half
     ax.axvline(split, color='#6f675c', ls='--', lw=1.1, zorder=1)

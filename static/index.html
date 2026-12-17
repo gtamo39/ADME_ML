@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADME predictions viewer</title>
+<style>
+  :root{
+    --paper:#f4f1ea; --card:#fffdf7; --ink:#2b2723; --muted:#6f675c; --line:#e3ddd0;
+    --azure:#0ea5ce; --ember:#e65d32; --olive:#74b24a;
+    --display:Georgia,"Times New Roman",serif; --body:Georgia,"Times New Roman",serif;
+    --mono:ui-monospace,Menlo,Consolas,monospace;
+    --blend:20%; --divop:0;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:17px;line-height:1.5;-webkit-font-smoothing:antialiased;padding:34px 24px}
+  .wrap{max-width:1800px;margin:0 auto}
+  .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--ember);margin:0 0 10px}
+  h1{font-family:var(--display);font-weight:600;font-size:34px;line-height:1.05;letter-spacing:-.01em;margin:0 0 12px}
+  .lede{font-size:16px;color:var(--muted);margin:0 0 22px;max-width:78ch}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;box-shadow:0 1px 0 rgba(0,0,0,.02),0 16px 40px -28px rgba(43,39,35,.35)}
+  .drop{border:2px dashed #e7d7cd;border-radius:12px;background:linear-gradient(180deg,#fffefb,#fffdf7);padding:34px 24px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+  .drop:hover{border-color:var(--ember)}
+  .drop.drag{border-color:var(--ember);background:#fbf2ec}
+  .drop .icon{font-family:var(--display);font-size:30px;color:var(--ember);display:block;margin-bottom:8px}
+  .drop strong{font-family:var(--display);font-weight:600}
+  .drop .hint{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:10px;letter-spacing:.04em}
+  input[type=file]{display:none}
+
+  .actions{display:flex;gap:12px;align-items:center;margin-top:16px;flex-wrap:wrap}
+  .btn{appearance:none;border:none;cursor:pointer;font-family:var(--mono);font-size:13px;letter-spacing:.04em;padding:10px 18px;border-radius:9px;background:var(--olive);color:#fff;transition:filter .15s}
+  .btn:hover{filter:brightness(1.06)} .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
+  .btn[disabled]{background:#cdc7ba;cursor:default;filter:none}
+  .status{font-family:var(--mono);font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:9px}
+  .prog{display:none;align-items:center;gap:9px}
+  .prog.on{display:inline-flex}
+  .prog .track{width:210px;height:14px;flex:none;border-radius:99px;background:#eaf6fb;overflow:hidden}
+  .prog .fill{display:block;width:0;height:100%;border-radius:99px;background-color:var(--azure);
+    background-image:linear-gradient(45deg,rgba(255,255,255,.28) 25%,transparent 25%,transparent 50%,
+                     rgba(255,255,255,.28) 50%,rgba(255,255,255,.28) 75%,transparent 75%,transparent);
+    background-size:16px 16px;animation:stripe .7s linear infinite;transition:width .2s ease-out}
+  .prog .pct{font-family:var(--mono);font-size:11px;color:var(--azure);min-width:34px;text-align:right}
+  @keyframes stripe{to{background-position:16px 0}}
+  @media (prefers-reduced-motion:reduce){.prog .fill{animation:none}}
+
+  .legend{display:flex;gap:20px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;color:var(--muted);margin:18px 0 6px}
+  .legend .sw{display:inline-block;width:11px;height:11px;border-radius:2px;vertical-align:-1px;margin-right:5px}
+  .legend .bar{display:inline-block;width:110px;height:11px;border-radius:2px;vertical-align:-1px;margin:0 7px;border:1px solid var(--line)}
+
+  /* the virtual scroller: a fixed-height window over all rows, only the visible slice is in the DOM */
+  .gridwrap{margin-top:14px;overflow:auto;max-height:74vh;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+  table.grid{border-collapse:separate;border-spacing:0;table-layout:fixed;font-family:var(--mono);font-size:12px;white-space:nowrap}
+  table.grid th{position:sticky;top:0;z-index:2;background:var(--card);text-align:left;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:500;padding:8px 10px;border-bottom:2px solid var(--line);vertical-align:bottom}
+  table.grid th.sortable{cursor:pointer;user-select:none} table.grid th.sortable:hover{color:var(--ember)}
+  table.grid th .ar{color:var(--ember);font-size:9px;margin-left:4px;letter-spacing:0}
+  table.grid th .u{display:block;color:#a49b8d;font-size:9.5px;text-transform:none;letter-spacing:0;margin-top:2px}
+  table.grid td{border-bottom:1px solid var(--line);border-left:1px solid #efeadf;padding:0;overflow:hidden}
+  table.grid td.meta{padding:7px 10px;vertical-align:middle}
+  /* the virtual scroller maps scrollTop to a row index, so EVERY row must be exactly ROW_H tall
+     (101 = 100 content + 1 border). A cell that could grow taller is clipped, never allowed to push. */
+  table.grid tbody tr{height:101px}
+  table.grid td.struct{padding:0;height:100px}
+  .struct{height:100px;display:flex;align-items:center;justify-content:center}
+  .struct svg{display:block;cursor:zoom-in}
+  .noparse{color:var(--ember);font-size:10.5px;padding:8px 10px}
+  .cid{color:var(--ink);font-weight:500;white-space:normal;word-break:break-all;font-size:11px;max-height:86px;overflow:hidden}
+
+  .preview{position:fixed;z-index:60;display:none;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;box-shadow:0 18px 50px -20px rgba(43,39,35,.55)}
+  .preview svg{width:360px !important;height:auto !important;display:block}
+
+  details.panel{margin-top:16px;background:#fffefb;border:1px solid var(--line);border-radius:10px}
+  details.panel>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:12px 16px;font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  details.panel>summary::-webkit-details-marker{display:none}
+  details.panel>summary:hover{color:var(--ember)}
+  details.panel>summary .chev{color:var(--ember);font-size:9px;transition:transform .15s}
+  details.panel[open]>summary .chev{transform:rotate(90deg)}
+  details.panel .body{padding:0 16px 14px}
+  .panel .help{font-family:var(--mono);font-size:10.5px;color:#a49b8d;margin-top:9px;line-height:1.7}
+  .panel .help code{background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:1px 5px;color:var(--ink)}
+
+  .mpo .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .mpo input{flex:1;min-width:280px;font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:8px;padding:9px 11px;background:var(--paper);color:var(--ink)}
+  .mpo input:focus{outline:none;border-color:var(--azure)}
+  .mpostatus{font-family:var(--mono);font-size:11px;letter-spacing:0;text-transform:none}
+  .mpostatus.ok{color:var(--olive)} .mpostatus.err{color:var(--ember)}
+
+  .filters .mode{display:flex;gap:8px;align-items:center;font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:10px}
+  .filters .term{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+  .filters select,.filters input{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--paper);color:var(--ink)}
+  .filters select:focus,.filters input:focus{outline:none;border-color:var(--azure)}
+  .filters select.fld{min-width:240px} .filters select.op{width:66px} .filters input.val{width:120px}
+  .filters input.val.err{border-color:var(--ember);background:#fdf0ec}
+  .panel .lnk{appearance:none;border:none;background:none;cursor:pointer;font-family:var(--mono);font-size:12px;padding:4px 2px}
+  .panel .lnk:hover{text-decoration:underline}
+  .panel .rm{color:var(--ember)} .panel .add{color:var(--azure)}
+  .panel .foot{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-top:2px}
+  .filterstatus{font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:0;text-transform:none}
+  .filterstatus.on{color:var(--olive)}
+
+  .cols{display:flex;flex-wrap:wrap;gap:7px 20px}
+  .colchk{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:11.5px;color:var(--ink);min-width:170px;cursor:pointer}
+  .colchk input{width:14px;height:14px;accent-color:var(--olive);cursor:pointer}
+
+  .swatches{display:flex;flex-wrap:wrap;gap:12px 24px}
+  .swatches label{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  .swatches input[type=color]{width:40px;height:26px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--paper);cursor:pointer}
+  .sharprow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  .sharprow input[type=range]{width:210px;accent-color:var(--olive);cursor:pointer}
+  .sharprow .val{color:var(--ink);min-width:34px}
+  .mpocell{font-family:var(--mono);font-size:12px;font-weight:600;color:#1f1b17;text-align:right;padding:0 10px}
+
+  /* diagonal endpoint cell: top-right = confidence, bottom-left = predicted value (same as webapp) */
+  .epcell{position:relative;height:100px}
+  .epcell .half{position:absolute;inset:0}
+  .epcell .pred{
+    -webkit-mask-image:radial-gradient(80% 80% at 0% 100%,#000 calc(100% - var(--blend,20%)*2.4),transparent calc(100% + var(--blend,20%)*2.4));
+            mask-image:radial-gradient(80% 80% at 0% 100%,#000 calc(100% - var(--blend,20%)*2.4),transparent calc(100% + var(--blend,20%)*2.4))}
+  .shape-straight .epcell .pred{
+    -webkit-mask-image:linear-gradient(to top right,#000 calc(50% - var(--blend,20%)),transparent calc(50% + var(--blend,20%)));
+            mask-image:linear-gradient(to top right,#000 calc(50% - var(--blend,20%)),transparent calc(50% + var(--blend,20%)))}
+  .epcell .divider{display:none}
+  .shape-straight .epcell .divider{display:block;position:absolute;inset:0;pointer-events:none;opacity:var(--divop,1);background:linear-gradient(to top right,transparent calc(50% - .5px),rgba(43,39,35,.18) calc(50% - .5px),rgba(43,39,35,.18) calc(50% + .5px),transparent calc(50% + .5px))}
+  .epcell b{position:absolute;font-weight:600;color:#1f1b17}
+  .epcell .cv{top:4px;right:7px;font-weight:400;font-size:10px;color:#3a352f}
+  .epcell .pv{bottom:4px;left:7px;font-size:12px}
+  .epcell.empty{background:#f6f3ec}
+
+  .warn{margin-top:16px;font-family:var(--mono);font-size:12px;color:var(--ember);border-left:3px solid var(--ember);padding:6px 0 6px 14px;display:none}
+  .warn.on{display:block}
+  footer{margin-top:22px;font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.05em}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">ADME_ML &middot; static viewer &middot; nothing leaves this machine</p>
+  <h1>ADME predictions viewer</h1>
+  <p class="lede">Drop a <b>predictions CSV</b> written by the MLTrail scoring run &mdash; <code>compound, smiles</code>
+  then a <code>&lt;endpoint&gt;_pred</code> and <code>&lt;endpoint&gt;_confidence</code> pair per model. The grid is the
+  one the interactive webapp draws: each endpoint cell fades across the diagonal, the <b>lower-left</b> carries the
+  predicted value coloured by its triage cutoff, the <b>upper-right</b> carries the confidence. Structures are drawn in
+  your browser by RDKit, and the file is never uploaded anywhere.</p>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <span class="icon">&#9679;</span>
+      <strong>Drop a predictions CSV here</strong>
+      <div class="hint" id="drophint">or click to choose a file &middot; a 267 MB / 500k-row file reads in a few seconds</div>
+    </div>
+    <input type="file" id="file" accept=".csv,.tsv,.txt">
+
+    <div class="actions">
+      <button class="btn" id="download" disabled>Download filtered CSV</button>
+      <button class="btn ghost" id="clear" disabled>Clear</button>
+      <span class="status" id="status"></span>
+      <span class="prog" id="prog"><span class="track"><span class="fill" id="progfill"></span></span><span class="pct" id="progpct">0%</span></span>
+    </div>
+
+    <div class="warn" id="warn"></div>
+
+    <div class="legend" id="legend" style="display:none">
+      <span><span class="sw" id="l_ember"></span>low confidence</span>
+      <span><span class="sw" id="l_azure"></span>high confidence</span>
+      <span>unfavorable<span class="bar" id="l_bar"></span>favorable</span>
+      <span>upper-right = confidence &middot; lower-left = predicted value</span>
+    </div>
+
+    <details class="panel mpo" id="p_mpo" style="display:none">
+      <summary><span class="chev">&#9654;</span>MPO formula<span class="mpostatus" id="mpostatus"></span></summary>
+      <div class="body">
+        <div class="row">
+          <input id="mpo" type="text" placeholder="e.g. mean(d('solubility'), d('logd'), d('hlm'))" autocomplete="off">
+          <button class="btn ghost" id="mpoapply">Apply</button>
+        </div>
+        <div class="help">
+          <code>solubility</code> &hellip; bare endpoint name = its raw predicted value &middot;
+          <code>d('ep'[, center, slope])</code> desirability 0-1, favorable-oriented, centred on the cutoff &middot;
+          <code>c('ep')</code> that endpoint's confidence &middot;
+          <code>sigmoid</code>, <code>mean</code>, <code>clamp</code>, <code>min</code>, <code>max</code>,
+          <code>exp</code>, <code>log</code>, <code>abs</code>, <code>pow</code>.
+          Applying runs over every row in the file, so it takes a moment on a large one.
+        </div>
+      </div>
+    </details>
+
+    <details class="panel filters" id="p_filters" style="display:none">
+      <summary><span class="chev">&#9654;</span>Filters<span class="filterstatus" id="filterstatus"></span></summary>
+      <div class="body">
+        <div class="mode">
+          <label><input type="radio" name="fmode" value="all" checked> match ALL terms</label>
+          <label><input type="radio" name="fmode" value="any"> match ANY term</label>
+        </div>
+        <div id="filterrows"></div>
+        <div class="foot"><button class="lnk add" id="addterm">&#8853; Add term</button></div>
+      </div>
+    </details>
+
+    <details class="panel" id="p_cols" style="display:none">
+      <summary><span class="chev">&#9654;</span>Columns<span class="filterstatus" id="colstatus"></span></summary>
+      <div class="body"><div class="cols" id="colrows"></div></div>
+    </details>
+
+    <details class="panel" id="p_colors" style="display:none">
+      <summary><span class="chev">&#9654;</span>Colors<span class="filterstatus" id="colorstatus"></span></summary>
+      <div class="body">
+        <div class="swatches">
+          <label>favorable <input type="color" id="c_fav"></label>
+          <label>unfavorable <input type="color" id="c_unfav"></label>
+          <label>high confidence <input type="color" id="c_azure"></label>
+          <label>low confidence <input type="color" id="c_ember"></label>
+        </div>
+        <div class="sharprow">value fade <input type="range" id="c_sharp" min="0.25" max="4" step="0.25"><span class="val" id="sharpval"></span>
+          &nbsp;&nbsp;blend <input type="range" id="c_blend" min="4" max="20" step="1"><span class="val" id="blendval"></span>
+          &nbsp;&nbsp;split <select id="c_shape"><option value="curved">curved</option><option value="straight">straight</option></select>
+        </div>
+      </div>
+    </details>
+
+    <div class="gridwrap" id="gridwrap" style="display:none">
+      <table class="grid" id="grid"><thead></thead><tbody id="rows"></tbody></table>
+    </div>
+  </div>
+
+  <div class="preview" id="preview"></div>
+  <footer>ADME_ML &middot; static/index.html &middot; RDKit.js runs locally, no network call after the page loads</footer>
+</div>
+
+<!-- endpoint metadata, generated from config/config.yaml (ADME_ENDPOINTS, webapp.cutoffs,
+     webapp.color_slope, webapp.confidence_split, webapp.extra_models, SERAC_C).
+     A column the CSV carries but this map does not gets a neutral cell and no value colour. -->
+<script>window.MODELS_META = {
+  "order": [
+    "solubility",
+    "logd",
+    "chromlogd",
+    "epsa",
+    "mdck",
+    "mdck_inh",
+    "hlm",
+    "mlm",
+    "rlm",
+    "caco2",
+    "ppb",
+    "Px_activity_1_12_rf_H237",
+    "Px_activity_non_silent_rf_H237"
+  ],
+  "meta": {
+    "solubility": {
+      "key": "solubility",
+      "label": "solubility",
+      "unit": "uM",
+      "transform": "log10",
+      "cutoff": 10,
+      "favorable": ">=",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "logd": {
+      "key": "logd",
+      "label": "logd",
+      "unit": "logD7.4",
+      "transform": "identity",
+      "cutoff": 3,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "chromlogd": {
+      "key": "chromlogd",
+      "label": "chromlogd",
+      "unit": "ChromLogD7.4",
+      "transform": "identity",
+      "cutoff": 3,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "epsa": {
+      "key": "epsa",
+      "label": "epsa",
+      "unit": "ePSA A^2",
+      "transform": "identity",
+      "cutoff": 100,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "mdck": {
+      "key": "mdck",
+      "label": "mdck",
+      "unit": "1e-6cm/s",
+      "transform": "log10",
+      "cutoff": 10,
+      "favorable": ">=",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "mdck_inh": {
+      "key": "mdck_inh",
+      "label": "mdck_inh",
+      "unit": "1e-6cm/s",
+      "transform": "log10",
+      "cutoff": 10,
+      "favorable": ">=",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "hlm": {
+      "key": "hlm",
+      "label": "hlm",
+      "unit": "uL/min/mg",
+      "transform": "log10",
+      "cutoff": 12,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "mlm": {
+      "key": "mlm",
+      "label": "mlm",
+      "unit": "uL/min/mg",
+      "transform": "log10",
+      "cutoff": 12,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "rlm": {
+      "key": "rlm",
+      "label": "rlm",
+      "unit": "uL/min/mg",
+      "transform": "log10",
+      "cutoff": 12,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "caco2": {
+      "key": "caco2",
+      "label": "caco2",
+      "unit": "1e-6cm/s",
+      "transform": "log10",
+      "cutoff": 10,
+      "favorable": ">=",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "ppb": {
+      "key": "ppb",
+      "label": "ppb",
+      "unit": "pct_unbound",
+      "transform": "logit_pct",
+      "cutoff": 1,
+      "favorable": "<",
+      "color_slope": 2.0,
+      "kind": "regression"
+    },
+    "Px_activity_1_12_rf_H237": {
+      "key": "Px_activity_1_12_rf_H237",
+      "label": "Px activity",
+      "unit": "P(1 <= n_down <= 12)",
+      "transform": "identity",
+      "cutoff": 0.5,
+      "favorable": ">=",
+      "color_slope": 8.0,
+      "kind": "classification"
+    },
+    "Px_activity_non_silent_rf_H237": {
+      "key": "Px_activity_non_silent_rf_H237",
+      "label": "Px activity (non-silent)",
+      "unit": "P(non-silent)",
+      "transform": "identity",
+      "cutoff": 0.5,
+      "favorable": ">=",
+      "color_slope": 8.0,
+      "kind": "classification"
+    }
+  },
+  "palette": {
+    "azure": "#0EA5CE",
+    "ember": "#E65D32",
+    "fav": "#74B24A",
+    "unfav": "#C94C3C",
+    "split": 0.5
+  }
+};</script>
+<script src="rdkit/RDKit_minimal_wasm_b64.js"></script>
+<script src="rdkit/RDKit_minimal.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

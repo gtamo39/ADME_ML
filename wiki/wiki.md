@@ -5400,3 +5400,387 @@ RF, and `value_model` says `rf`, so the webapp ignores it. Pass `--endpoints` to
 `cutoffs`, `value_model` and `MLTRAIL_IDS.rf`; every named grouping exists; `endpoint_order` covers
 all 11; `--check_mltrail_ids` exits OK against the live vault, so pins 48 and 49 carry
 `adme_chromlogd_h237` and `adme_epsa_h237`. Suite 98, all pass.
+
+## Figure: the RF-vs-chemprop barplot can now draw ONE endpoint (2026-12-09, cell `585480c5`)
+
+`fn.plot_bar_summary_RF_CP_all_endpoints` takes a new `endpoints=` list. `None` keeps the old
+behaviour and draws every config endpoint. A list draws only those keys, in the same canonical
+display order. Three details follow the subset:
+
+- the frame narrows (`max(7.0, min(13.5, 1.2 * n + 0.3))` inches), and the x-limits become FIXED
+  (`-0.83` to `n - 1 + 0.83`) instead of auto-scaling to the data span;
+- the default PNG name gains the keys — `bar_summary_RF_CP_r2_chromlogd.png` — so a subset figure
+  never overwrites the all-endpoint one;
+- two asserts replace a silent empty figure: an unknown key, and a key with no RF pickle.
+
+The default path is unchanged: with `endpoints=None` the figure is still 13.5 inches wide and its
+x-limits are identical (verified against the 9 endpoints of `20260923_metrics_rf`).
+
+Notebook cell `585480c5` now reads `params.METRICS_PKL_RF_DIR` / `params.METRICS_PKL_CP_DIR` instead
+of a hardcoded `D = '20260923'`. That matters: no `*_metrics_rf` directory holds `chromlogd.pkl`.
+chromlogD lives in `output/results/20261201_chromlogd_rf/`, which is what the chromlogd config
+resolves `METRICS_PKL_RF_DIR` to. The cell now follows the config the section switch cell loaded.
+
+**chromlogD, 2026-12-01 run, n=397 internal test compounds (R², squared Pearson):**
+
+| arm | R² | winner |
+|---|---|---|
+| Transfer (public→internal) | 0.456 | RF |
+| Internal CV | 0.620 | RF |
+| Public-augmented CV | 0.639 | RF |
+
+RF wins all three by default: `output/results/20261201_chromlogd_cp` does not exist, so chromlogD has
+no chemprop arm to compare. The `note` column therefore reads `all public`, which means "no chemprop
+grouping won", not "a public pool was chosen". Near-shell has no `nested_rf_chromlogd.json` either,
+so that candidate is absent from the augmented arm.
+
+**`bar_width=` (2026-12-09).** The three bars of one endpoint sit `0.27` apart. `bar_width` is what is
+DRAWN in that slot, so `None` (=0.27) makes them touch and `0.15` opens a clear gap. An assert refuses
+a value above 0.27, which would overlap the next bar. The notebook cell uses `BAR_W = 0.15`.
+
+The fixed x-limits above are what makes this work. With the earlier auto-scaled limits, a smaller
+`bar_width` also shrank the data span, so the axes zoomed in and the bars looked the same size. The
+frame is now independent of the bar, so `bar_width` alone sets how wide a bar is drawn.
+
+**New cell `56ad03be`, "Parity plot of augmented cv" (2026-12-09).** It sits between the barplot and
+the confidence panels, and draws ONE parity plot of `output.metrics_results[K][ARM + '_preddf']` with
+`ML_Reg.plot_parity_from_pred_df`, azure points, `transform` and `unit` from `ADME_ENDPOINTS[K]`, and
+`abline` from `webapp.cutoffs[K]`. `ARM` switches it to any of the 6 stored arms. The style copies
+cell `2c93a494`. No `title=` is passed, so the title is the metrics line alone. chromlogD augmented
+CV reproduces the stored pickle: R² 0.639, R²det 0.638, RMSE 0.541, n=397 (see the table at line
+~3985). Nothing is refitted.
+
+## Figure: the confidence panel can colour the two halves apart (2026-12-09, cell `9436caf4`)
+
+`fn.plot_confidence_panel` takes a new `point_colors=` pair. `None` keeps every point azure, as
+before. A pair colours the points by the same `split` the dashed line marks: the first colour below
+it, the second at or above it. Each entry is a `SERAC_C` key or a literal hex (`colors.get(c, c)`).
+The binned trend line turns neutral dark `#333` whenever a pair is given, because it used to be
+ember and would disappear into ember points.
+
+Cell `9436caf4` now reads `SEL_PC = ('ember', 'olive')`, and each panel holds ONE group, not a group
+against the whole: left parity is the LEAST confident half in ember (`< SEL_CTF`), middle is the
+confidence split in both colours, right parity is the most confident half in olive (`>= SEL_CTF`).
+Every point of the left panel is an ember point of the middle, and the same for olive on the right,
+so the eye follows one group across the row. The two `n` in the middle panel's corner boxes are now
+the two parity `n` as well (chromlogD augmented CV: 220 least confident, 177 most confident).
+
+Both parity panels take ONE `lims`, built from the POOLED `pdf` with `WPAD = 0.3`, the same idiom as
+cell `2c93a494`. Taking the limits from the left panel instead would clip the right one, because
+neither half spans the full range on its own. CAUTION: that idiom reads `real_y` / `pred_y` in
+MODELLING space. It is exact here only because every endpoint of this notebook is `identity`. An
+endpoint with `transform: log10` would need the limits in raw space.
+
+CAUTION: the stored RF pickle holds `conf_labelstd`, `conf_rmse`, `conf_recal` and `conf_conformal`
+only. `conf_dist` is NOT stored — the cell builds it live with `fn.conf_with_distance`, which needs
+`bits`, `data.pub_ids` and the fold ids. Run the cells above first, or `SEL_CONF = 'conf_dist'`
+raises `KeyError`.
+
+## ★★ RESULT — ePSA: the 0.91 of the RANDOM cv is also a pooling effect (2026-12-09, cell `276ba5fe`)
+
+Cell `276ba5fe` now colours the ePSA RF `internal_cv` parity by collection group
+(`CGROUPS = [['AJ'], ['AP', 'AP;AA'], ['BA', 'BP']]`, one `SERAC_C` key per group in `CCOLORS`). The
+legend line of each group comes from `fn.parity_group_label`, so every group carries its own n, RMSE,
+R², R²det and sd(y) beside the pooled title.
+
+**RF, random 5-fold internal CV, every compound predicted out of its own fold (n=397):**
+
+| group | n | sd(y) | RMSE | R² | R²det |
+|---|---|---|---|---|---|
+| AJ | 263 | 14.14 | 8.411 | 0.65 | **0.64** |
+| AP+AP;AA | 121 | 8.37 | 4.932 | 0.66 | **0.65** |
+| BA+BP | 10 | 20.67 | 11.145 | 0.73 | **0.68** |
+| pooled | 397 | — | 7.632 | 0.908 | **0.908** |
+
+**This is the SAME pooling effect as the leave-one-collection-out result, and it is NOT confined to
+the hold-out arm.** The AJ and AP blocks sit in different ePSA ranges (AJ around 85 A^2, AP around
+131 A^2), so pooling them widens var(y) without reducing the error. R²det = 1 - MSE/var(y) then rises
+from ~0.65 inside a programme to 0.908 across programmes. The figure shows it directly: two coloured
+clouds, each loosely fitted, lying on one diagonal.
+
+**What this adds to the earlier hold-out result.** Leaving AJ out gave R²det 0.067, which an +8.01
+A^2 offset explained. Here AJ compounds ARE in training, the offset is gone, and the within-AJ score
+is still only 0.64. So the honest in-programme number for ePSA is near 0.65, not 0.91. The 0.921 of
+the ridge `internal_cv` arm carries the same inflation and must not be quoted as per-programme
+accuracy.
+
+CAUTION: do NOT compare the pooled R²det of this arm with a per-programme R²det. Compare RMSE, which
+pooling leaves alone (7.632 pooled is the n-weighted quadratic mean of the three group RMSE).
+
+3 of the 397 compounds carry no `Collections` value. They stay in the pale `paper` base layer and
+belong to no legend entry. The base layer draws every point, so the title metrics cover all 397.
+
+**Cell `825a4676` colours each held-out column too (2026-12-09).** The chromlogD
+leave-one-collection-out panel drew every parity in `paper`. It now takes the same
+`CCOLORS = ['gold', 'sky_blue', 'paper']` list, one key per held-out group in the `CGROUPS` order, and
+`DPI = 150` drives `plt.subplots` in place of the hardcoded 120. The lower confidence row keeps the
+default azure, because colour there means the confidence split, not the group.
+
+The duplicate `CGROUPS` literal was removed from this cell. `cres` is built on the folds of cell
+`14a119e0`, so a second definition here could disagree with the folds it labels. The cell now keys
+the column count off `CLABELS`, which comes from the same cell that built the folds.
+
+**Cell `b9f3c320` is now ONE pooled panel, coloured by group (2026-12-09).** It was a 2x3 grid: each
+held-out ePSA group, then the pooled column, with a confidence row below. The 6 panels said one
+thing, so the cell keeps only the pooled parity and colours each point by its own collection group
+(`CGROUPS` / `CCOLORS = ['gold', 'sky_blue', 'paper']`, `fn.parity_group_label` per legend line).
+The per-group numbers now read off one figure instead of three.
+
+CAUTION: cell `69e507cb` still holds `['BA', 'BP']` COMMENTED OUT, so `cres` has 2 folds, not 3, and
+no BA/BP compound is ever held out. The pooled frame therefore has no BA+BP point. The cell drops a
+group with no rows (`shown = [... if p.coll.isin(g).any()]`), so the third colour simply does not
+appear until that line of `69e507cb` is uncommented. Without the filter the legend would carry a NaN
+entry.
+
+## Static predictions viewer — `static/index.html` (2026-12-15)
+
+A file:// page that reads a predictions CSV in the browser and draws the SAME grid the interactive
+webapp draws. Nothing is uploaded: the CSV is read with `File.stream()` and the structures are drawn
+by RDKit.js in the tab. Built for the enumeration output, which the webapp cannot take — the webapp
+SCORES compounds, and 500k compounds is not a scoring job it can run.
+
+**Files.** `static/index.html` (page, CSS and the inline endpoint metadata), `static/app.js` (all the
+logic), `static/rdkit/` (vendored RDKit.js 2025.03.2).
+
+**Input.** Any CSV with `smiles` plus a `<key>_pred` / `<key>_confidence` column PAIR per model. The
+columns are discovered from the header, so the file does not have to match the config: a key the
+config knows gets its unit, cutoff, favorable direction, transform and color_slope; a key it does not
+know gets a neutral cell and keeps its number. Column order follows `webapp.endpoint_order`, then
+anything left over in file order.
+
+**Carried over from `webapp/static/app.js`, unchanged:** `confColor`, `gradPos`, `predColor`,
+`mpoColor`, `fmt`, `toModel`, the MPO scope (`d()`, `c()`, `sigmoid`, `mean`, `clamp`, …), the filter
+operators and AND/OR semantics, and the diagonal cell CSS. A cell therefore means exactly what it
+means in the live app. The per-row manual Score and the row-selection checkboxes are NOT carried
+over: both keep state per row, which does not survive a virtualised grid, and neither feeds the view.
+
+**The endpoint metadata is a COPY, not a live read.** It is generated from `config/config.yaml`
+(`ADME_ENDPOINTS`, `webapp.cutoffs`, `webapp.color_slope`, `webapp.confidence_split`,
+`webapp.extra_models`, `SERAC_C`) and inlined in a `<script>` in index.html, because a file:// page
+cannot fetch a sibling JSON. CAUTION: change a cutoff in the config and this page keeps the old one
+until the block is regenerated.
+
+**Scale is the whole design.** The enumeration CSV is 267 MB / 498,786 rows.
+- values live in one `Float32Array` per column, not in row objects;
+- the grid renders only the visible slice (~14 `<tr>`), with two pad rows carrying the height;
+- a structure is drawn the first time its row is shown and cached (4,000 max, oldest dropped).
+
+CAUTION: a browser will not lay out an element taller than ~33.5M px, and 500k rows at 101 px need
+50.5M. Above `MAX_SCROLL_PX = 8e6` the scrollbar range is COMPRESSED onto the row range, so one wheel
+notch moves several rows. Without this the last ~170k rows are unreachable. Below the limit — which
+any filtered list is — scrolling is exact 1:1 again.
+
+**Verified in headless Chrome against the real file**, `MS_ML/output/enumeration/20261214_largeTango/`:
+267 MB, 498,786 rows parsed, all 13 model columns found (11 ADME + 2 `Px_activity_*`), every one with
+a cutoff, JS heap 410 MB, 14 DOM rows, 13 structures drawn, scroll height 8,000,050 px (under the
+cap), MPO finite on all 498,786 rows. Whole run 6.3 s wall including Chrome start and the wasm
+compile. Scroll ends check on 500k synthetic rows: top row 0, middle 249,994, bottom 499,990.
+
+The raw `RDKit_minimal.wasm` was DELETED on 2026-12-15: nothing loads it, because the page takes the
+wasm from `RDKit_minimal_wasm_b64.js`. `static/` is 8.8 MiB in total and that base64 file is 8.6 MiB
+of it. Re-download the raw wasm only to regenerate the base64 one; the header of that file carries
+the exact commands.
+
+## Tango library browser — `static/tango.html` (2026-12-16)
+
+A second standalone page in `static/`, independent of the predictions viewer. It reproduces the
+Spotfire view of the enumeration library: one dot per compound, EnCode1 on the y axis, EnCode2 on
+the x axis, filters on the right, `Save view as PNG` writing `SpotFire_Tango.png`. It runs from
+`file://` and sends nothing anywhere.
+
+Files: `tango.html` (shell), `tango_parse.js` (SDF reader), `tango.js` (app). It shares
+`rdkit/RDKit_minimal*.js` with the predictions viewer.
+
+**The SDF is re-read on every visit.** The user chose this over a cached sidecar. It costs little:
+the parser measures **9.0 s at 242 MB/s** on the real 2.17 GB file.
+CAUTION: an earlier estimate of 1-3 minutes was wrong and was corrected on 2026-12-15.
+
+**How the reader stays fast** (`tango_parse.js`): it scans raw bytes for `\n` and never decodes the
+molblock. It decodes only `> <field>` headers and the value line below each. Numbers parse straight
+from bytes. A non-numeric column becomes a dictionary of codes. Each record's `start`/`len` byte
+span is recorded, so the molblock is read back later with `file.slice()` only when the pointer
+hovers a dot.
+
+**Library shape measured from the real SDF** (counts only): 498,786 records, 40 data fields —
+33 numeric, 7 categorical (`compound|origin|RSN|EnCode1|EnCode2|Reaction|Comments`); 24 distinct
+EnCode1, 32,440 distinct EnCode2, 2 Reactions, 1 origin; 10,406-31,415 compounds per EnCode1,
+mean 20,783. File size 2,173,696,195 bytes.
+
+**Drawing.** All 24 rows x 32,440 columns go on ONE canvas, labels and per-row counts included, so
+`Save view` captures the whole figure. Below `CIRCLE_LIMIT = 30000` visible dots it draws real
+circles; above it, per-pixel density bands. An `Int32Array(W*H)` pick buffer maps each pixel back to
+a record for the hover peek.
+Measured cost: **~33 ms per filter+draw cycle** at 498,786 rows with all 33 numeric filters, in
+headless software rendering with no GPU.
+
+### Three changes on 2026-12-16, after the first real run
+
+CAUTION: a field becomes a check list only when it has 2 to 60 distinct values. `EnCode2` has
+32,440, so it is the x axis but has NO filter of its own; `origin` has 1 and `compound`/`RSN` are
+unique per row, so none of those appear either. An earlier version of this page wrongly listed
+`EnCode2` in the Library section; corrected 2026-12-17.
+
+**1. `Save selection as SDF`** — a second button beside `Save view as PNG`. It writes every record
+the filters keep back out as an SDF. The bytes are sliced straight from the dropped file, so
+molblocks and data fields come back exactly as they went in; nothing is re-serialised. Neighbouring
+records merge into one run before the Blob is built, and the parts stay lazy `File.slice()` views,
+so memory does not track the output size. The file is named `Tango_selection_<n>.sdf`.
+
+CAUTION: `saveSdf` calls `applyFilters()` before it reads `MASK`. `drawSoon()` defers the real work
+to a `requestAnimationFrame`, so without that call a click arriving between a slider move and the
+next frame would export the PREVIOUS filter state.
+
+**Proven exact against an independent extractor on 2026-12-17.** The browser kept one `EnCode1`
+group through the real check boxes and exported it; `scratchpad/extract_ref.py` scanned the same
+2.17 GB SDF on its own, splitting on `$$$$` and reading the `EnCode1` field with a regex — no shared
+code with the page. Both produced 21,292 records, 94,402,627 bytes and SHA-256
+`47f15c2d5f6edd0dfa314a18fd76b735a0e976cb4c9add9d8d84e5e8260106f9`. On screen the same run showed
+`21,292 of 498,786 rows`, and `VIS`, the `MASK` sum, the per-row totals and the exported record
+count were all 21,292. The 21,292 records merged into 7 runs.
+
+**Confirmed again on a real user export, 2026-12-17.** The user filtered the library in the page
+and saved `tmp/Tango_selection_32031.sdf` (143,519,187 bytes). An independent scan found 32,031
+records, all 40 fields present on every one. Two bounds were active:
+`mlm_pred <= 89.54526` and `Px_activity_non_silent_rf_H237_pred >= 0.9`. Re-applying just those two
+to the full library gives 216,971 and 145,080 records on their own, and **exactly 32,031 together**
+— so the export is precisely the filtered set, with nothing extra and nothing lost. The page's own
+slider min/max also reproduced the library's true ranges field by field.
+
+CAUTION: the sidebar prints each bound through `fmt()`, which rounds to 2 decimals above 10. The
+label read `89.55` while the bound was `89.54526`. Quote the real bound, not the label, when a
+selection has to be written down.
+
+Measured on the real file: no filter gives ONE run and **2,173,696,195 bytes — byte-for-byte the
+input size**. The worst case for fragmentation, every other record, gives 249,393 compounds in
+249,393 runs and still runs at 215 MB heap. A filtered export re-parses to the same record count,
+the same fields, and every row still passes the filter that produced it.
+
+**2. The hover peek overflowed its card.** `white-space:nowrap` against `max-width:330px` let a long
+`RSN` value run past the right edge, so the table drew over the canvas — the coloured bars behind
+the values in the 2026-12-16 screenshot were the plot showing through. Two things fixed it:
+- `compound`, `RSN` and `Comments` are no longer listed (`PEEK_SKIP`); they are long free text.
+- the remaining 37 fields are laid out in TWO columns (`column-count:2`) in a 470 px card.
+
+CAUTION: dropping the three fields alone was NOT enough. One column of 37 rows needed 778 px in a
+638 px card, so about ten fields were silently clipped off the bottom. Measured after the fix:
+470x488 px, `scrollHeight == clientHeight`, no row escaping the card.
+
+**3. The filter sidebar is grouped** into four sections, with a count on each heading:
+
+| group | n | what |
+|---|---|---|
+| Library | 3 | `EnCode1` (24), `Reaction` (2), `Comments` (2) — the categorical check lists |
+| PhysChem | 7 | `cLogP`, `H-Acceptors`, `H-Donors`, `Monoisotopic Mass`, `Number of expected PC targets`, `Polar Surface Area`, `Rotatable Bonds` |
+| ML predictions | 13 | every `*_pred` the scoring run wrote |
+| ML confidences | 13 | every `*_confidence` |
+
+Predictions and confidences were one `ML models` section until 2026-12-17, when the user asked to
+separate them.
+
+The split is data-driven, not a hardcoded list:
+
+```js
+const ngroup = (name) => (/_pred$/.test(name) ? 'ML predictions'
+                        : /_confidence$/.test(name) ? 'ML confidences' : 'PhysChem');
+```
+
+Add a model and its two columns land in the two ML sections on their own; add a descriptor and it
+lands in `PhysChem`. Verified on the real file: 7 + 13 + 13 = 33 numeric filters, each in exactly
+one section, and the search box still reaches across all four.
+
+### Review pass on 2026-12-16 — five defects found and fixed
+
+A full re-check of everything written in this session found five real defects. All are fixed and
+re-verified.
+
+1. `tango_parse.js` DROPPED THE LAST RECORD when the file does not end with a newline. The `$$$$`
+   line stayed in `pending` and never reached the loop; the old tail handled only `n === 0`.
+   Proven: the pre-fix parser read 4 of 5 records from a newline-free copy, the fixed one reads 5.
+   The real file does end with a newline, so its count stays exactly 498,786 — the fix adds no
+   spurious record.
+2. `app.js` `downloadCsv` wrote raw `Float32` values, so "Download filtered CSV" produced
+   `0.8299999833106995` instead of `0.83` on every number. Now `f32()` writes the shortest decimal
+   that reads back to the same float32.
+3. `app.js` hover preview re-rendered on every `mouseover`, which fires again for each `<path>`
+   inside the drawn SVG — one sweep across a structure started dozens of uncached 400x300 RDKit
+   renders. Now guarded by the last hovered row index.
+4. `tango.js` allocated a 3.85 MB `Int32Array` pick buffer on EVERY frame. Now allocated once and
+   re-filled.
+5. `tango.js` slider handler used `querySelector('.lo')`, which matches both `<span class="lo">`
+   and `<input class="r lo">`. It worked only because the spans precede the inputs. Now `span.lo`.
+
+Known and accepted, not fixed: `tango_parse.js` reads only the FIRST line of a multi-line SDF data
+field (affects `Comments`); and when a column that looked numeric turns categorical mid-stream, the
+already-read values are re-encoded through `String(float32)`, so `"10.000"` becomes `"10"`.
+
+### What the review confirmed as correct
+
+- `functions.py` barplot: the default all-endpoint figure is unchanged (13.5 in wide,
+  xlim -0.845..8.846, 27 bars at 0.27). `bar_width` draws at the requested width inside a fixed
+  frame, falls back to the 0.27 slot when omitted, and the guards fire on a too-wide bar, an unknown
+  endpoint, and a metrics dir with no pickle.
+- `functions.py` `plot_confidence_panel(point_colors=)`: the two halves carry the exact ember and
+  olive RGB, the binned-mean curve turns neutral `#333` only in the two-colour path, and both paths
+  return the same Spearman rho and draw the same points.
+- The legend assumption in the two group-coloured parity cells holds:
+  `plot_parity_from_pred_df` adds exactly ONE collection, so `ax.collections[1:]` lines up
+  one-for-one with the group labels, and the drawn group sizes match the frame.
+- `chromlogd` and `epsa` both use `transform: identity`, so the `lims` computed from `real_y`/
+  `pred_y` is already in plotted space. CAUTION: that line would be wrong for a `log10` endpoint.
+- `static/index.html`'s inline `MODELS_META` matches `config/config.yaml` exactly for all 13
+  columns — cutoff, favorable, transform and color_slope. The two `Px_activity_*` columns correctly
+  inherit the `px_activity` entry of `webapp.extra_models` (0.5, `>=`, slope 8.0).
+- 98 unit tests pass.
+
+CAUTION: `config/config.yaml` now has `DATE: '20261207'`, but **no 20261207 run has been started**
+and `output/results/20261207_metrics_rf` does not exist. Every notebook cell that reads
+`params.METRICS_PKL_RF_DIR` raises until that run writes its pickles. The dirs that hold pickles
+today are `20260909`, `20260923`, `20261019` (9 each) and `20261201_chromlogd_rf` (chromlogd only).
+No `*_metrics_rf` dir holds `chromlogd.pkl`, so the chromlogD barplot needs either
+`20261201_chromlogd_rf` or the finished 20261207 run.
+
+### Shareable zips — `static/share/` (2026-12-16)
+
+`static/share/` holds `.zip` files only. It moved there from `output/share/` on 2026-12-16.
+
+`static/` carries TWO separate pages, and each ships as its OWN self-contained bundle, because one
+archive named after one of them misled a reader on 2026-12-16:
+
+| zip | page | what it does |
+|---|---|---|
+| `ADME_Predictions_Viewer.zip` | `index.html` + `app.js` | the standalone port of `webapp/` — drop a predictions CSV, same CSS and colour maths; `index.html` is the entry page |
+| `Library_Filter.zip` | `tango.html` + `tango.js` + `tango_parse.js` | the Spotfire-style SDF library filter; `tango.html` is the entry page |
+
+Each carries its own copy of `rdkit/`, so each opens on its own. That duplicates the 8.6 MiB base64
+wasm: ~2.92 MiB a zip, ~5.8 MiB for both, against 2.93 MiB when they shared one archive. The user
+chose the duplication so neither bundle depends on the other.
+
+**Each zip is FLAT: the files sit at the archive root, with no folder inside.** Windows Explorer's
+`Extract All` already makes a folder named after the zip, and macOS does the same for an archive
+with several top-level entries. The extract tool supplies the one folder; the zip must not.
+
+CAUTION: an earlier build put a `Library_Filter/` folder inside `Library_Filter.zip`. Windows then
+made its own folder around it and the user landed in `Library_Filter\Library_Filter\` on
+2026-12-16. Do not add a top folder back.
+
+Rebuild from inside `static/`, so the paths are already relative to the archive root:
+
+```
+cd static
+rm -f share/Library_Filter.zip share/ADME_Predictions_Viewer.zip
+zip -r -q share/Library_Filter.zip          tango.html tango.js tango_parse.js rdkit/
+zip -r -q share/ADME_Predictions_Viewer.zip index.html app.js rdkit/
+```
+
+CAUTION: name the files, never `zip -r share/x.zip .`. The archive lives under `static/`, so a
+recursive zip of the whole folder would contain itself and grow on every rebuild.
+
+CAUTION: a flat zip spills its files into the working directory under plain `unzip` on Linux, which
+makes no folder of its own. Use `unzip -d <folder>` there. Windows and macOS need nothing.
+
+Both bundles were verified on 2026-12-16 by extracting them to an empty folder and running each in
+headless Chrome: RDKit started from the embedded wasm in both, the viewer read a synthetic CSV and
+wrote clean decimals, and the library filter parsed, filtered, drew and saved its PNG.
+
+CAUTION: `output/` is in `.gitignore` but `static/` is NOT, so these 2.9 MB binaries are git
+candidates. Decide whether to commit them or add `static/share/` to `.gitignore`.

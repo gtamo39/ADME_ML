@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tango library browser</title>
+<style>
+  :root{
+    --paper:#f4f1ea; --card:#fffdf7; --ink:#2b2723; --muted:#6f675c; --line:#e3ddd0;
+    --azure:#0ea5ce; --ember:#e65d32; --olive:#74b24a;
+    --mono:ui-monospace,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--paper);color:var(--ink);font-family:Georgia,"Times New Roman",serif;font-size:16px;padding:22px 20px}
+  .wrap{max-width:1900px;margin:0 auto}
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--ember);margin:0 0 8px}
+  h1{font-weight:600;font-size:30px;margin:0 0 8px}
+  .lede{font-size:15px;color:var(--muted);margin:0 0 16px;max-width:90ch}
+
+  .drop{border:2px dashed #e7d7cd;border-radius:11px;background:linear-gradient(180deg,#fffefb,#fffdf7);padding:20px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+  .drop:hover{border-color:var(--ember)} .drop.drag{border-color:var(--ember);background:#fbf2ec}
+  .drop.busy{border-color:var(--azure);background:#f1fafd;cursor:progress}
+  .drop strong{font-weight:600} .drop .hint{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:6px}
+  input[type=file]{display:none}
+  .track2{height:5px;border-radius:99px;background:#eaf6fb;overflow:hidden;margin-top:10px}
+  .track2 i{display:block;height:100%;width:0;background:var(--azure);transition:width .2s}
+
+  .bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0 10px}
+  .btn{appearance:none;border:none;cursor:pointer;font-family:var(--mono);font-size:12.5px;padding:9px 16px;border-radius:8px;background:var(--olive);color:#fff}
+  .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
+  .btn:hover{filter:brightness(1.06)}
+  .status{font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .count{font-family:var(--mono);font-size:13px;color:var(--ink);font-weight:600;margin-left:auto}
+
+  .app{display:grid;grid-template-columns:1fr 360px;gap:16px;align-items:start}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 0 rgba(0,0,0,.02),0 16px 40px -30px rgba(43,39,35,.35)}
+  #plotwrap{padding:10px;overflow:auto}
+  #plot{display:block;border-radius:6px}
+
+  .side{max-height:84vh;display:flex;flex-direction:column}
+  .sidehead{padding:12px 14px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+  #search{width:100%;margin-top:9px;font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--paper);color:var(--ink);text-transform:none;letter-spacing:0}
+  #search:focus{outline:none;border-color:var(--azure)}
+  #filters{overflow-y:auto;padding:10px 14px;flex:1}
+  .fgroup{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ember);
+          border-bottom:1px solid var(--line);padding-bottom:4px;margin:4px 0 10px}
+  .fgroup:not(:first-child){margin-top:18px}
+  .fgroup b{color:var(--muted);font-weight:400;float:right;letter-spacing:0;text-transform:none}
+  .fblock{margin-bottom:13px}
+  .fname{font-family:var(--mono);font-size:11.5px;color:var(--ink);margin-bottom:3px;word-break:break-all}
+  .frow{display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+  .chks{display:flex;flex-wrap:wrap;gap:4px 12px}
+  .chks label{display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:11px;color:var(--ink);cursor:pointer}
+  .chks input{accent-color:var(--olive);cursor:pointer}
+
+  /* dual-handle range: two stacked inputs with invisible tracks over one painted bar */
+  .slider{position:relative;height:20px;margin-top:2px}
+  .slider .track{position:absolute;top:8px;left:0;right:0;height:4px;border-radius:99px;background:#e6e1d6}
+  .slider .fill{position:absolute;top:8px;height:4px;border-radius:99px;background:var(--azure)}
+  .slider input.r{position:absolute;top:0;left:0;width:100%;height:20px;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
+  .slider input.r::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:13px;height:13px;border-radius:50%;background:#fff;border:2px solid var(--azure);cursor:pointer}
+  .slider input.r::-moz-range-thumb{pointer-events:auto;width:13px;height:13px;border-radius:50%;background:#fff;border:2px solid var(--azure);cursor:pointer}
+
+  .chipwrap{border-top:1px solid var(--line);padding:10px 14px;max-height:26vh;overflow-y:auto}
+  #chipcount{font-family:var(--mono);font-size:11px;color:var(--olive);text-transform:uppercase;letter-spacing:.06em}
+  .chip{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:10.5px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:5px 8px;margin-top:6px;word-break:break-all}
+  .chip button{appearance:none;border:none;background:none;color:var(--ember);cursor:pointer;font-size:12px;flex:none}
+
+  /* hover peek: the structure is read back from the dropped file, one record at a time */
+  #peek{position:fixed;z-index:60;display:none;background:var(--card);border:1px solid var(--line);border-radius:11px;padding:10px;box-shadow:0 18px 50px -20px rgba(43,39,35,.55);pointer-events:none;width:470px;max-height:min(90vh,700px);overflow:hidden}
+  .peekmol{min-height:120px;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11px;color:var(--muted)}
+  .peekmol svg{display:block}
+  .peektab{font-family:var(--mono);font-size:10.5px;column-count:2;column-gap:14px}
+  .pk{display:flex;justify-content:space-between;gap:7px;padding:1px 0;break-inside:avoid}
+  .pk i{color:var(--muted);font-style:normal;overflow-wrap:anywhere}
+  .pk b{color:var(--ink);font-weight:400;text-align:right;white-space:nowrap}
+  .dim{color:var(--muted)}
+  footer{margin-top:18px;font-family:var(--mono);font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">ADME_ML &middot; Tango enumeration &middot; nothing leaves this machine</p>
+  <h1>Tango library browser</h1>
+  <p class="lede">Drop the enumeration <b>SDF</b>. One dot per compound, one row per <b>EnCode1</b>, the x axis is
+  <b>EnCode2</b>. The sliders on the right narrow the set and every row shows how many compounds are left.
+  Hover a dot to read its structure back out of the file.</p>
+
+  <div class="drop" id="drop">
+    <strong>Drop 20261214_largeTango_preds.sdf here</strong>
+    <div class="hint">or click to choose &middot; 2.17 GB streams through in about 10 seconds &middot; the molblocks are never held in memory</div>
+    <div class="track2"><i id="progfill"></i></div>
+  </div>
+  <input type="file" id="file" accept=".sdf,.sd,.mol">
+
+  <div class="bar">
+    <button class="btn" id="savepng">Save view as PNG</button>
+    <button class="btn" id="savesdf">Save selection as SDF</button>
+    <button class="btn ghost" id="reset">Reset filters</button>
+    <span class="status" id="status">loading RDKit…</span>
+    <span class="count" id="count"></span>
+  </div>
+
+  <div class="app" id="app" style="display:none">
+    <div class="card" id="plotwrap"><canvas id="plot" width="1200" height="700"></canvas></div>
+    <div class="card side">
+      <div class="sidehead">Filters<input id="search" type="text" placeholder="type to search filters" autocomplete="off"></div>
+      <div id="filters"></div>
+      <div class="chipwrap"><span id="chipcount">no filter changed</span><div id="chips"></div></div>
+    </div>
+  </div>
+
+  <div id="peek"></div>
+  <footer>ADME_ML &middot; static/tango.html &middot; canvas render, RDKit.js local, no server</footer>
+</div>
+
+<script src="rdkit/RDKit_minimal_wasm_b64.js"></script>
+<script src="rdkit/RDKit_minimal.js"></script>
+<script src="tango_parse.js"></script>
+<script src="tango.js"></script>
+</body>
+</html>
